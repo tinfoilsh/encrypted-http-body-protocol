@@ -1,15 +1,23 @@
-//! Rust client for the encrypted HTTP body protocol.
+//! Rust client for the encrypted HTTP body protocol: an API shim over the
+//! shared event-driven Dafny core (dafny/ehbp_events.dfy) through the
+//! native glue in `native/` (docs/ports.md section 1).
 
 mod client;
-mod derive;
 mod error;
-mod identity;
+mod native;
 mod protocol;
-mod session;
 
-pub use client::{Client, RequestBuilder, Response, StreamingResponse};
-pub use derive::{compute_nonce, derive_response_keys, ResponseDecryptor, ResponseKeyMaterial};
+pub use client::{Body, Client, KeySource, Response};
 pub use error::{Code, Error, Result};
-pub use identity::{ServerIdentity, REQUEST_FRAME_SIZE};
 pub use protocol::*;
-pub use session::SessionRecoveryToken;
+
+/// Helpers over the pure core, for the conformance adapter and tests only
+/// (docs/ports.md section 3); not part of the client API.
+pub mod core;
+
+/// Runs the core's shared known-answer vectors (dafny/ehbp_events.dfy
+/// `SelfCheckActions`) through this crate's crypto bindings, judged by the
+/// core's `SelfCheckJudge`; the failed checks, empty on pass.
+pub async fn self_check() -> Vec<String> {
+    native::pump::self_check().await
+}
