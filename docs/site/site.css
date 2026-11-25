@@ -1,0 +1,72 @@
+body { margin: 0; font: 15px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #1b1b1b; display: flex; }
+nav { position: sticky; top: 0; height: 100vh; width: 11rem; flex: none; padding: 1rem; box-sizing: border-box; border-right: 1px solid #ddd; background: #fafafa; }
+nav b { display: block; margin-bottom: .75rem; }
+nav a { display: block; padding: .2rem 0; color: #1b1b1b; text-decoration: none; }
+nav a.active { font-weight: bold; }
+main { max-width: 1280px; padding: 1rem 2rem 3rem; min-width: 0; flex: 1; }
+.stamp, .muted, .src, footer { color: #666; font-size: .85em; }
+h1 { margin-top: 0; }
+h2 { margin-top: 2rem; border-bottom: 1px solid #ddd; }
+h3, h4 { margin-top: 1.5rem; }
+code, pre { font: 12.5px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+pre { background: #f6f6f6; padding: .5rem .75rem; overflow: auto; }
+table { border-collapse: collapse; margin: .5rem 0; }
+th, td { border: 1px solid #ddd; padding: .25rem .5rem; text-align: left; vertical-align: top; }
+th { background: #f0f0f0; }
+.excerpt { margin: .5rem 0 1rem; }
+.excerpt .hl pre { margin: 0; }
+details summary { cursor: pointer; color: #555; font-size: .9em; }
+.linenos { color: #999; user-select: none; padding-right: .75em; }
+.c, .c1, .cm { color: #6a737d; font-style: italic; }
+.k { color: #a626a4; }
+.s, .s2, .sb { color: #0b7a3f; }
+.nd { color: #986801; }
+.normative li { margin: .25rem 0; }
+.normative li::before { content: "\201C"; color: #999; }
+.normative li::after { content: "\201D"; color: #999; }
+.finding { border-left: 4px solid #e0a800; padding-left: .75rem; }
+.lemma { margin: 1rem 0; }
+.lemma q { color: #444; }
+.prop { margin-bottom: 1.5rem; }
+.diagram { display: flex; align-items: center; gap: .5rem; margin: 1.5rem 0; flex-wrap: wrap; }
+.box { border: 2px solid #1b1b1b; border-radius: 6px; padding: .5rem .75rem; flex: 1; min-width: 10rem; text-align: center; }
+.box small { display: block; color: #444; }
+.langs span { display: inline-block; margin: .25rem .15rem 0; padding: 0 .4rem; border: 1px solid #999; border-radius: 3px; font-size: .8em; }
+.arrow { font-size: 1.5em; }
+.native { table-layout: fixed; width: 100%; }
+.native td { padding: .2rem; }
+.native .excerpt, .native .hl { max-width: 100%; }
+.native .hl pre { font-size: 10.5px; max-height: 32rem; }
+.native summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+nav { width: 14rem; overflow-y: auto; }
+nav .brand { font-weight: bold; font-size: 1.1em; margin-bottom: .5rem; }
+nav b { margin: .75rem 0 .1rem; font-size: .8em; text-transform: uppercase; color: #666; }
+nav a { font-size: .9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+nav input { width: 100%; box-sizing: border-box; margin: .25rem 0; padding: .25rem; font: inherit; font-size: .85em; }
+#hits a { display: block; font-size: .8em; border-bottom: 1px solid #eee; white-space: normal; }
+#hits small { color: #999; }
+.stamp button { font-size: .85em; }
+.rule { border-left: 3px solid #ddd; padding: 0 0 0 .75rem; margin: .75rem 0; outline: none; }
+.rule > p:first-child { margin-top: 0; }
+.rulenum { font-weight: bold; text-decoration: none; }
+.rulepath > summary { font-size: .8em; color: #666; }
+.secbtn button { font-size: .6em; font-weight: normal; vertical-align: middle; }
+.rule:focus { border-left-color: #1b1b1b; background: #f7f9fc; }
+.rule h3 { margin: 0 0 .5rem; }
+.rule .spec-link { font-weight: normal; font-size: .8em; color: #666; }
+.spectext { margin: .5rem 0; padding: .25rem .75rem; border-left: 4px solid #999; background: #fafafa; }
+.spectext p { margin: .25rem 0; }
+.status { font-size: .7em; padding: 0 .4rem; border-radius: 3px; color: #fff; background: #999; vertical-align: middle; font-weight: normal; }
+.status.proved { background: #0b7a3f; }
+.status.tested { background: #2a7ab0; }
+.status.native { background: #986801; }
+.status.not-yet-proved { background: #b03030; }
+.notyet { color: #b03030; }
+.path { display: grid; grid-template-columns: 6rem 1fr; gap: .25rem .5rem; margin: .5rem 0 0; }
+.path dt { font-weight: bold; color: #555; }
+.path dd { margin: 0; min-width: 0; }
+.decl { margin: .25rem 0; }
+.decl summary .kind { color: #a626a4; font-size: .85em; }
+table.rules td:nth-child(2) { max-width: 50rem; }
+table.bill td { font-size: .9em; }
+kbd { border: 1px solid #ccc; border-radius: 3px; padding: 0 .3em; font-size: .85em; }
