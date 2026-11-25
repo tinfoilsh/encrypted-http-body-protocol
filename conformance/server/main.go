@@ -5,7 +5,7 @@
 // the reference middleware, then applies one deterministic transform (drop a
 // header, flip a tag byte, truncate a frame). No route depends on timing, so a
 // client's observed result is fully determined by the scenario. See
-// conformance/spec and conformance/README.md.
+// docs/conformance.md.
 package main
 
 import (

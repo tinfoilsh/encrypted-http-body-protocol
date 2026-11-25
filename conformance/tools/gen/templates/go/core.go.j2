@@ -1,0 +1,24 @@
+// core: the pure helpers over the core, bytes and strings in and out (docs/ports.md section 3).
+{% for m in members %}
+
+// {{ m.name }}: {{ m.doc }}
+func (CoreAPI) {{ m.name }}({{ m.params }}) {{ m.returns }} {
+	{{ m.body|indent("\t") }}
+}
+{% endfor %}
+
+// resultErr is a core Result's Fault as a Go error: nil for Success.
+func resultErr(r wrappers.Result) error {
+	if r.Is_Failure() {
+		f := r.Dtor_error().(core.Fault)
+		return native.Error(f.Dtor_code(), native.String(f.Dtor_message()), nil)
+	}
+	return nil
+}
+
+func bytesResult(r wrappers.Result) ([]byte, error) {
+	if err := resultErr(r); err != nil {
+		return nil, err
+	}
+	return native.Bytes(r.Dtor_value().(_dafny.Sequence)), nil
+}

@@ -1,4 +1,4 @@
-// The server-side operations of conformance/spec/operations.md
+// The server-side operations of docs/conformance.md
 // (decrypt_request, middleware_request): the one part of an adapter that is
 // hand-written, because only Go ships the server. main.go's dispatch calls
 // these; they share its helpers.
@@ -15,9 +15,9 @@ import (
 	"strings"
 
 	"github.com/tinfoilsh/encrypted-http-body-protocol/client"
-	core "github.com/tinfoilsh/encrypted-http-body-protocol/dafny/gen/go/EHBP"
+	core "github.com/tinfoilsh/encrypted-http-body-protocol/generated/go/EHBP"
 	"github.com/tinfoilsh/encrypted-http-body-protocol/identity"
-	"github.com/tinfoilsh/encrypted-http-body-protocol/internal/eventresidue"
+	"github.com/tinfoilsh/encrypted-http-body-protocol/internal/native"
 	"github.com/tinfoilsh/encrypted-http-body-protocol/protocol"
 )
 
@@ -86,12 +86,12 @@ func decryptRequest(fx *fixture, r *result) error {
 	} else if err := json.Unmarshal(exported, &keys); err != nil {
 		return err
 	}
-	x := eventresidue.NewServer(keys.SecretKey, keys.PublicKey, req.Body, httptest.NewRecorder())
+	x := native.NewServer(keys.SecretKey, keys.PublicKey, req.Body, httptest.NewRecorder())
 	x.Start(req.Header, true)
 	if x.Failure != nil {
 		return x.Failure
 	}
-	plain, err := readTracked(&eventresidue.Body{X: x}, r)
+	plain, err := readTracked(&native.Body{X: x}, r)
 	if err != nil {
 		return err
 	}

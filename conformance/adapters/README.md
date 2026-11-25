@@ -1,8 +1,16 @@
 # Adapters
 
-Every adapter is the same program in a different language. Keeping them
-structurally identical is what makes the results comparable and the suite
-extensible: to add a language you copy this shape and fill in the public-API calls.
+The Go, Python, JavaScript, Rust, Kotlin and Swift adapters are the same
+program in a different language, written by hand and following the operation
+table of `../../docs/conformance.md` (`docs/generated.md` section 3); the browser adapter
+(`js-browser/`, `runner.mjs` + `page.html`) likewise. `python3
+conformance/tools/check.py operations` fails when an adapter's dispatch does
+not name every operation of the table. To add a language, write the adapter
+(the dispatch over the operation name, one expression per pure operation over
+the SDK's `core` accessor, a single `map_error`), list it in `ADAPTERS` of
+`../tools/check.py` and register it in `../harness/run.py`
+(`build_adapters`). Go adds the server-side operations (`server.go`) and its
+RSS probe (`rss_*.go`), which have no client in the other SDKs.
 
 ## Interface
 
@@ -19,12 +27,12 @@ extensible: to add a language you copy this shape and fill in the public-API cal
 ## Required shape
 
 1. Read and parse the fixture.
-2. Dispatch on `operation` (listed in `../spec/operations.md`). Never branch on
+2. Dispatch on `operation` (listed in `../../docs/conformance.md`). Never branch on
    the fixture `id`.
 3. Call only the library's public API — the entrypoints the README documents.
 4. Byte outputs go to `body_hex` (lowercase hex).
 5. On any library error, translate it in one place: a single `map_error` function
-   that returns a canonical code from `../spec/errors.md` by reading the code
+   that returns a canonical code from `../../docs/errors.md` by reading the code
    the library attached to its error; never match on message text. Put the raw
    error in `native_error`; the harness checks it carries the code (`CODE:`),
    so an uncoded error can never pass as classified.
