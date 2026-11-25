@@ -1,0 +1,35 @@
+file_format_version = "1.0"
+dafny_version = "4.11.0.0"
+[options_by_module."Std.Math"]
+legacy-module-names = false
+rust-sync = true
+[options_by_module."Std.BoundedInts"]
+legacy-module-names = false
+rust-sync = true
+[options_by_module."Std.Wrappers"]
+legacy-module-names = false
+rust-sync = true
+[options_by_module."Std.Collections.Seq"]
+legacy-module-names = false
+rust-sync = true
+[options_by_module."Kit.Hkdf"]
+legacy-module-names = false
+rust-sync = true
+[options_by_module."Kit.Hex"]
+legacy-module-names = false
+rust-sync = true
+[options_by_module."Kit.Json"]
+legacy-module-names = false
+rust-sync = true
+[options_by_module."Kit.Utf8"]
+legacy-module-names = false
+rust-sync = true
+[options_by_module."Kit.Bytes"]
+legacy-module-names = false
+rust-sync = true
+[options_by_module.EHBP]
+legacy-module-names = false
+rust-sync = true
+[options_by_module.EHBPEvents]
+legacy-module-names = false
+rust-sync = true
