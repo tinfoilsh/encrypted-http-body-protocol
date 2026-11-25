@@ -1,4 +1,4 @@
-// The server-side operations of conformance/spec/operations.md
+// The server-side operations of docs/conformance.md
 // (decrypt_request, middleware_request): the one part of an adapter that is
 // hand-written, because only Go ships the server. main.go's dispatch calls
 // these; they share its helpers.
@@ -15,7 +15,7 @@ import (
 	"strings"
 
 	"github.com/tinfoilsh/encrypted-http-body-protocol/client"
-	core "github.com/tinfoilsh/encrypted-http-body-protocol/dafny/gen/go/EHBP"
+	core "github.com/tinfoilsh/encrypted-http-body-protocol/generated/go/EHBP"
 	"github.com/tinfoilsh/encrypted-http-body-protocol/identity"
 	"github.com/tinfoilsh/encrypted-http-body-protocol/internal/eventresidue"
 	"github.com/tinfoilsh/encrypted-http-body-protocol/protocol"
