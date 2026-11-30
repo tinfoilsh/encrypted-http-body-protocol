@@ -1,0 +1,40 @@
+body { margin: 0; font: 15px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #1b1b1b; display: flex; }
+nav { position: sticky; top: 0; height: 100vh; width: 11rem; flex: none; padding: 1rem; box-sizing: border-box; border-right: 1px solid #ddd; background: #fafafa; }
+nav b { display: block; margin-bottom: .75rem; }
+nav a { display: block; padding: .2rem 0; color: #1b1b1b; text-decoration: none; }
+nav a.active { font-weight: bold; }
+main { max-width: 1280px; padding: 1rem 2rem 3rem; min-width: 0; flex: 1; }
+.stamp, .muted, .src, footer { color: #666; font-size: .85em; }
+h1 { margin-top: 0; }
+h2 { margin-top: 2rem; border-bottom: 1px solid #ddd; }
+h3, h4 { margin-top: 1.5rem; }
+code, pre { font: 12.5px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+pre { background: #f6f6f6; padding: .5rem .75rem; overflow: auto; }
+table { border-collapse: collapse; margin: .5rem 0; }
+th, td { border: 1px solid #ddd; padding: .25rem .5rem; text-align: left; vertical-align: top; }
+th { background: #f0f0f0; }
+.excerpt { margin: .5rem 0 1rem; }
+.excerpt .hl pre { margin: 0; }
+details summary { cursor: pointer; color: #555; font-size: .9em; }
+.linenos { color: #999; user-select: none; padding-right: .75em; }
+.c, .c1, .cm { color: #6a737d; font-style: italic; }
+.k { color: #a626a4; }
+.s, .s2, .sb { color: #0b7a3f; }
+.nd { color: #986801; }
+.normative li { margin: .25rem 0; }
+.normative li::before { content: "\201C"; color: #999; }
+.normative li::after { content: "\201D"; color: #999; }
+.finding { border-left: 4px solid #e0a800; padding-left: .75rem; }
+.lemma { margin: 1rem 0; }
+.lemma q { color: #444; }
+.prop { margin-bottom: 1.5rem; }
+.diagram { display: flex; align-items: center; gap: .5rem; margin: 1.5rem 0; flex-wrap: wrap; }
+.box { border: 2px solid #1b1b1b; border-radius: 6px; padding: .5rem .75rem; flex: 1; min-width: 10rem; text-align: center; }
+.box small { display: block; color: #444; }
+.langs span { display: inline-block; margin: .25rem .15rem 0; padding: 0 .4rem; border: 1px solid #999; border-radius: 3px; font-size: .8em; }
+.arrow { font-size: 1.5em; }
+.residues { table-layout: fixed; width: 100%; }
+.residues td { padding: .2rem; }
+.residues .excerpt, .residues .hl { max-width: 100%; }
+.residues .hl pre { font-size: 10.5px; max-height: 32rem; }
+.residues summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

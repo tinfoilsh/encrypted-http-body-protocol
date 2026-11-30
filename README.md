@@ -1,118 +1,43 @@
 # Encrypted HTTP Body Protocol (EHBP)
 
-EHBP (Encrypted HTTP Body Protocol) encrypts the HTTP message body while leaving the rest of the message unmodified.
-Proxies can inspect and route upon request metadata without seeing the body.
+EHBP encrypts the HTTP message body and leaves the rest of the message unmodified, so proxies can inspect and route on request metadata without seeing the body. Start with [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md): it reads the repository top to bottom, from the protocol ([SPEC.md](SPEC.md)) through the verified Dafny core and its proofs to the six ports and how they are checked. The same material as a static site: `python3 docs/site/build.py --serve`.
 
-The protocol uses HPKE, with a Go reference implementation (server middleware and client transport), a JavaScript/TypeScript client, a Swift client, and a Kotlin client (JVM and Android).
+One verified core (`dafny/`, [docs/core.md](docs/core.md)) drives every implementation: a Go reference (server middleware and client transport) and JavaScript/TypeScript, Python, Rust, Swift and Kotlin (JVM and Android) clients ([docs/ports.md](docs/ports.md)). Translated code lives under `generated/` ([docs/generated.md](docs/generated.md)); one fixture set runs on every client ([docs/conformance.md](docs/conformance.md)).
 
-- Protocol specification: [SPEC.md](SPEC.md)
-- JavaScript client: [js/README.md](js/README.md)
-- Swift client: [swift/](swift/)
-- Kotlin client: [kotlin/README.md](kotlin/README.md)
+## Install
 
-## Motivation
-EHBP makes it practical to add body encryption without needing to rethink existing HTTP stacks.
-All HTTP metadata (method, URL, headers, query parameters) stays routable, only the message body is sealed.
-This ensures that EHBP keeps streaming semantics intact and can be used as a drop-in replacement for HTTP.
-
-## Requirements
-
-- Go 1.26+
+| Language | Install | Notes |
+| --- | --- | --- |
+| Go | `go get github.com/tinfoilsh/encrypted-http-body-protocol` | packages `client`, `identity`, `protocol`; Go 1.26+ |
+| JavaScript | `npm install ehbp` | [js/README.md](js/README.md) |
+| Python | `pip install tinfoil-ehbp` | package `ehbp`; [python/](python/) |
+| Rust | `cargo add tinfoil-ehbp` | [rust/](rust/) |
+| Swift | add this repository as a package dependency, product `EHBP` | [swift/](swift/); the core is an xcframework built by `swift/build-core.sh` ([docs/swift-ffi.md](docs/swift-ffi.md)) |
+| Kotlin | `implementation("com.github.tinfoilsh:encrypted-http-body-protocol:v<version>")` via JitPack | [kotlin/README.md](kotlin/README.md) |
 
 ## Quickstart (Go)
 
-1. Run the example server:
-
-   ```sh
-   go run ./cmd/example/server -l :8080 -i server_identity.json -v
-   ```
-
-   _The server writes `server_identity.json` on first run if it is absent._
-
-2. Run the example client:
-
-   ```sh
-   go run ./cmd/example/client -s http://localhost:8080 -v
-   ```
-
-3. Use the curl-like fetcher (sends encrypted requests and decrypts responses):
-
-   ```sh
-   go run ./cmd/fetch -X POST -d 'hello' http://localhost:8080/secure
-   ```
-
-4. Enable server plaintext fallback (for testing):
-
-   ```sh
-   go run ./cmd/example/server -p -v
-   ```
-
-
-## Go Usage
-
-### Server middleware
-
-```go
-package main
-
-import (
-  "log"
-  "net/http"
-
-  "github.com/tinfoilsh/encrypted-http-body-protocol/identity"
-  "github.com/tinfoilsh/encrypted-http-body-protocol/protocol"
-)
-
-func main() {
-  id, err := identity.FromFile("server_identity.json")
-  if err != nil {
-    log.Fatalf("server exited: %v", err)
-  }
-
-  mux := http.NewServeMux()
-  mux.HandleFunc(protocol.KeysPath, id.ConfigHandler)
-  mux.Handle("/secure", id.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-    w.Write([]byte("ok"))
-  })))
-
-  if err := http.ListenAndServe(":8080", mux); err != nil {
-    log.Fatalf("server exited: %v", err)
-  }
-}
+```sh
+go run ./cmd/example/server -l :8080 -i server_identity.json -v   # writes server_identity.json on first run
+go run ./cmd/example/client -s http://localhost:8080 -v
+go run ./cmd/fetch -X POST -d 'hello' http://localhost:8080/secure   # curl-like: encrypts the request, decrypts the response
 ```
 
-### Client transport
+Server middleware and client transport:
 
 ```go
-package main
+id, err := identity.FromFile("server_identity.json")
+mux.HandleFunc(protocol.KeysPath, id.ConfigHandler)
+mux.Handle("/secure", id.Middleware()(handler))
 
-import (
-  "bytes"
-  "log"
-  "net/http"
-
-  "github.com/tinfoilsh/encrypted-http-body-protocol/client"
-)
-
-func main() {
-  tr, err := client.NewTransport("http://localhost:8080")
-  if err != nil {
-    log.Fatalf("client exited: %v", err)
-  }
-
-  httpClient := &http.Client{Transport: tr}
-  resp, err := httpClient.Post("http://localhost:8080/secure", "text/plain", bytes.NewBufferString("hi"))
-  if err != nil {
-    log.Fatalf("client exited: %v", err)
-  }
-  defer resp.Body.Close()
-}
+tr, err := client.New("http://localhost:8080", client.Discovered())
+resp, err := (&http.Client{Transport: tr}).Post("http://localhost:8080/secure", "text/plain", body)
 ```
 
 ## Limitations
 
 EHBP keeps a message body confidential from intermediaries and authenticates a response body as the server's answer. It does not protect the method, URL, headers or status, does not detect truncation at a chunk boundary or a request delivered twice, hides no message sizes, and has no forward secrecy. See [SPEC.md, Section 7.5](SPEC.md#75-limitations) before relying on it for more than that.
 
-## Reporting Vulnerabilities
+## Reporting vulnerabilities
 
 See [SECURITY.md](SECURITY.md).
