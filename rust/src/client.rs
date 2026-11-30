@@ -1627,10 +1627,8 @@ mod tests {
             kem::{Kem as _, X25519HkdfSha256},
             Serializable as _,
         };
-        use rand::{rngs::StdRng, SeedableRng as _};
 
-        let mut csprng = StdRng::from_os_rng();
-        let (private_key, public_key) = X25519HkdfSha256::gen_keypair(&mut csprng);
+        let (private_key, public_key) = X25519HkdfSha256::gen_keypair();
         let identity = ServerIdentity::from_public_key_bytes(&public_key.to_bytes()).unwrap();
         let client = Client::with_identity_and_http_client(
             Url::parse("https://example.com/").unwrap(),
@@ -2505,15 +2503,13 @@ mod tests {
             kem::{Kem as _, X25519HkdfSha256},
             setup_receiver, Deserializable as _, OpModeR, Serializable as _,
         };
-        use rand::{rngs::StdRng, SeedableRng as _};
 
         use crate::derive::{compute_nonce, frame_chunk};
         use crate::protocol::{EXPORT_LABEL, EXPORT_LENGTH, HPKE_REQUEST_INFO};
 
         const REPLY: &[u8] = b"full reply from the enclave";
 
-        let mut csprng = StdRng::from_os_rng();
-        let (private_key, public_key) = X25519HkdfSha256::gen_keypair(&mut csprng);
+        let (private_key, public_key) = X25519HkdfSha256::gen_keypair();
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
