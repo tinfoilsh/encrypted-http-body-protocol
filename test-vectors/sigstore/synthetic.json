@@ -1,0 +1,105 @@
+[
+  {
+    "description": "self-signed P-256 certificate pinned by the policy, DSSE bundle signed by it: accepts",
+    "expect": {
+      "note": "3.5.9, 5.2.9: the leaf equals the pinned certificate; verified under its SPKI as a trusted key",
+      "outcome": "ok"
+    },
+    "id": "synthetic-pinned-certificate-accepts",
+    "inputs": {
+      "bundle_json": "eyJtZWRpYVR5cGUiOiJhcHBsaWNhdGlvbi92bmQuZGV2LnNpZ3N0b3JlLmJ1bmRsZS52MC4zK2pzb24iLCJ2ZXJpZmljYXRpb25NYXRlcmlhbCI6eyJjZXJ0aWZpY2F0ZSI6eyJyYXdCeXRlcyI6Ik1JSUJNekNCMjZBREFnRUNBZ0VCTUFvR0NDcUdTTTQ5QkFNQ01DUXhJakFnQmdOVkJBTU1HV1ZvWW5BZ2MzbHVkR2hsZEdsaklISmxaMmx6ZEhKNUlERXdIaGNOTWpVd01UQXhNREF3TURBd1doY05NelV3TVRBeE1EQXdNREF3V2pBa01TSXdJQVlEVlFRRERCbGxhR0p3SUhONWJuUm9aWFJwWXlCeVpXZHBjM1J5ZVNBeE1Ga3dFd1lIS29aSXpqMENBUVlJS29aSXpqMERBUWNEUWdBRU9xSUM0cmZTYXhaU0ZDeWlQTjRxczdrcVJ1eTdxeFFtd1picDE2TldaelMrcXJjMU9JeWw5ZXlZejJ6dmNSanFmbFN2WkhGZi83c0NWTlhmYzNYckxEQUtCZ2dxaGtqT1BRUURBZ05IQURCRUFpQmMzSVJPRTRJWGp3NlNUc29CTTZlSzB0WEhpcTM3TXMwcnBtWXFMRjhMQ0FJZ0F0MUw1b0hxM2dkV3JQQVZrNG8wd0lMU1lzRDh0blYvRytDQlVOWHhPbDA9In19LCJkc3NlRW52ZWxvcGUiOnsicGF5bG9hZCI6ImV5SmZkSGx3WlNJNkltaDBkSEJ6T2k4dmFXNHRkRzkwYnk1cGJ5OVRkR0YwWlcxbGJuUXZkakVpTENKemRXSnFaV04wSWpwYmV5SnVZVzFsSWpvaVkyOXVabWxuSWl3aVpHbG5aWE4wSWpwN0luTm9ZVEkxTmlJNklqUTROREJoT1RjelpESmtaV0ZsTnpRd09UQTRZbVZtTWpJek0yRTRNakJsTWpSa1ptWXpaREZsT1RCallUTm1NRFV5TkdNMk56UTBNakppTnpoaE5Ua2lmWDFkTENKd2NtVmthV05oZEdWVWVYQmxJam9pYUhSMGNITTZMeTkwYVc1bWIybHNMbk5vTDJOdmJtWnBaeTkyTVNJc0luQnlaV1JwWTJGMFpTSTZlMzE5IiwicGF5bG9hZFR5cGUiOiJhcHBsaWNhdGlvbi92bmQuaW4tdG90bytqc29uIiwic2lnbmF0dXJlcyI6W3sic2lnIjoiTUVZQ0lRRDdZSmtrY2VFRU5vQW13TTVXdFFSQ2c4RjVCTWVBcU1NS3B6Y25COVlFMndJaEFPcmx0WUgyTVBLc3lsUWNTVkNoNFNuWVFvRzJEQ050Yk16L0RQYzBOS2hKIn1dfX0=",
+      "digest_hex": "4840a973d2deae740908bef2233a820e24dff3d1e90ca3f0524c674422b78a59",
+      "policy": {
+        "keys": [
+          {
+            "certificate_der_hex": "308201333081dba003020102020101300a06082a8648ce3d04030230243122302006035504030c19656862702073796e7468657469632072656769737472792031301e170d3235303130313030303030305a170d3335303130313030303030305a30243122302006035504030c19656862702073796e74686574696320726567697374727920313059301306072a8648ce3d020106082a8648ce3d030107034200043aa202e2b7d26b1652142ca23cde2ab3b92a46ecbbab1426c196e9d7a3566734beaab735388ca5f5ec98cf6cef7118ea7e54af64715fffbb0254d5df7375eb2c300a06082a8648ce3d040302034700304402205cdc844e1382178f0e924eca0133a78ad2d5c78aadfb32cd2ba6662a2c5f0b08022002dd4be681eade0756acf015938a34c082d262c0fcb6757f1be08150d5f13a5d"
+          }
+        ],
+        "now": 1767225600,
+        "require_observer_time": false,
+        "sct_threshold": 0,
+        "subject_selector": "any",
+        "tlog_threshold": 0
+      },
+      "trusted_root_ref": "sigstore-production"
+    },
+    "operation": "sigstore_verify",
+    "source": "synthetic:conformance/tools/sigstore_fixtures.py (synthetic_fixtures)",
+    "tags": [
+      "dsse",
+      "key-policy",
+      "pinned-certificate",
+      "synthetic",
+      "v0.3"
+    ]
+  },
+  {
+    "description": "self-signed P-256 certificate pinned by the policy, DSSE bundle signed by it: other cert rejects",
+    "expect": {
+      "error_code": "KEY_NOT_TRUSTED",
+      "note": "5.2.9: the leaf equals no pinned certificate",
+      "outcome": "error"
+    },
+    "id": "synthetic-pinned-certificate-other-cert-rejects",
+    "inputs": {
+      "bundle_json": "eyJtZWRpYVR5cGUiOiJhcHBsaWNhdGlvbi92bmQuZGV2LnNpZ3N0b3JlLmJ1bmRsZS52MC4zK2pzb24iLCJ2ZXJpZmljYXRpb25NYXRlcmlhbCI6eyJjZXJ0aWZpY2F0ZSI6eyJyYXdCeXRlcyI6Ik1JSUJNekNCMjZBREFnRUNBZ0VCTUFvR0NDcUdTTTQ5QkFNQ01DUXhJakFnQmdOVkJBTU1HV1ZvWW5BZ2MzbHVkR2hsZEdsaklISmxaMmx6ZEhKNUlERXdIaGNOTWpVd01UQXhNREF3TURBd1doY05NelV3TVRBeE1EQXdNREF3V2pBa01TSXdJQVlEVlFRRERCbGxhR0p3SUhONWJuUm9aWFJwWXlCeVpXZHBjM1J5ZVNBeE1Ga3dFd1lIS29aSXpqMENBUVlJS29aSXpqMERBUWNEUWdBRU9xSUM0cmZTYXhaU0ZDeWlQTjRxczdrcVJ1eTdxeFFtd1picDE2TldaelMrcXJjMU9JeWw5ZXlZejJ6dmNSanFmbFN2WkhGZi83c0NWTlhmYzNYckxEQUtCZ2dxaGtqT1BRUURBZ05IQURCRUFpQmMzSVJPRTRJWGp3NlNUc29CTTZlSzB0WEhpcTM3TXMwcnBtWXFMRjhMQ0FJZ0F0MUw1b0hxM2dkV3JQQVZrNG8wd0lMU1lzRDh0blYvRytDQlVOWHhPbDA9In19LCJkc3NlRW52ZWxvcGUiOnsicGF5bG9hZCI6ImV5SmZkSGx3WlNJNkltaDBkSEJ6T2k4dmFXNHRkRzkwYnk1cGJ5OVRkR0YwWlcxbGJuUXZkakVpTENKemRXSnFaV04wSWpwYmV5SnVZVzFsSWpvaVkyOXVabWxuSWl3aVpHbG5aWE4wSWpwN0luTm9ZVEkxTmlJNklqUTROREJoT1RjelpESmtaV0ZsTnpRd09UQTRZbVZtTWpJek0yRTRNakJsTWpSa1ptWXpaREZsT1RCallUTm1NRFV5TkdNMk56UTBNakppTnpoaE5Ua2lmWDFkTENKd2NtVmthV05oZEdWVWVYQmxJam9pYUhSMGNITTZMeTkwYVc1bWIybHNMbk5vTDJOdmJtWnBaeTkyTVNJc0luQnlaV1JwWTJGMFpTSTZlMzE5IiwicGF5bG9hZFR5cGUiOiJhcHBsaWNhdGlvbi92bmQuaW4tdG90bytqc29uIiwic2lnbmF0dXJlcyI6W3sic2lnIjoiTUVZQ0lRRDdZSmtrY2VFRU5vQW13TTVXdFFSQ2c4RjVCTWVBcU1NS3B6Y25COVlFMndJaEFPcmx0WUgyTVBLc3lsUWNTVkNoNFNuWVFvRzJEQ050Yk16L0RQYzBOS2hKIn1dfX0=",
+      "digest_hex": "4840a973d2deae740908bef2233a820e24dff3d1e90ca3f0524c674422b78a59",
+      "policy": {
+        "keys": [
+          {
+            "certificate_der_hex": "308201343081dba003020102020102300a06082a8648ce3d04030230243122302006035504030c19656862702073796e7468657469632072656769737472792032301e170d3235303130313030303030305a170d3335303130313030303030305a30243122302006035504030c19656862702073796e74686574696320726567697374727920323059301306072a8648ce3d020106082a8648ce3d030107034200048861a40958ccd6fbb2d528e54b54819c7da33dd6d0133465f7aaa192e2cd1198882ece6037f3aa64b9b75b5905c0c10a10453b06e2a36df7b7f9f3486f348c69300a06082a8648ce3d04030203480030450221008417185b9176b86488497f5a3d517149466d3aa9b2bff8886ec3435024ff3fe202200aaf5c6ce28c2d84ba267147c8a763906ffee28cf576b08297344853f4e32f63"
+          }
+        ],
+        "now": 1767225600,
+        "require_observer_time": false,
+        "sct_threshold": 0,
+        "subject_selector": "any",
+        "tlog_threshold": 0
+      },
+      "trusted_root_ref": "sigstore-production"
+    },
+    "operation": "sigstore_verify",
+    "source": "synthetic:conformance/tools/sigstore_fixtures.py (synthetic_fixtures)",
+    "tags": [
+      "dsse",
+      "key-policy",
+      "pinned-certificate",
+      "synthetic",
+      "v0.3"
+    ]
+  },
+  {
+    "description": "self-signed P-256 certificate pinned by the policy, DSSE bundle signed by it: needs observer time",
+    "expect": {
+      "error_code": "NO_OBSERVER_TIME",
+      "note": "5.5.2: a pinned certificate is a trusted key, so requireObserverTime decides",
+      "outcome": "error"
+    },
+    "id": "synthetic-pinned-certificate-needs-observer-time",
+    "inputs": {
+      "bundle_json": "eyJtZWRpYVR5cGUiOiJhcHBsaWNhdGlvbi92bmQuZGV2LnNpZ3N0b3JlLmJ1bmRsZS52MC4zK2pzb24iLCJ2ZXJpZmljYXRpb25NYXRlcmlhbCI6eyJjZXJ0aWZpY2F0ZSI6eyJyYXdCeXRlcyI6Ik1JSUJNekNCMjZBREFnRUNBZ0VCTUFvR0NDcUdTTTQ5QkFNQ01DUXhJakFnQmdOVkJBTU1HV1ZvWW5BZ2MzbHVkR2hsZEdsaklISmxaMmx6ZEhKNUlERXdIaGNOTWpVd01UQXhNREF3TURBd1doY05NelV3TVRBeE1EQXdNREF3V2pBa01TSXdJQVlEVlFRRERCbGxhR0p3SUhONWJuUm9aWFJwWXlCeVpXZHBjM1J5ZVNBeE1Ga3dFd1lIS29aSXpqMENBUVlJS29aSXpqMERBUWNEUWdBRU9xSUM0cmZTYXhaU0ZDeWlQTjRxczdrcVJ1eTdxeFFtd1picDE2TldaelMrcXJjMU9JeWw5ZXlZejJ6dmNSanFmbFN2WkhGZi83c0NWTlhmYzNYckxEQUtCZ2dxaGtqT1BRUURBZ05IQURCRUFpQmMzSVJPRTRJWGp3NlNUc29CTTZlSzB0WEhpcTM3TXMwcnBtWXFMRjhMQ0FJZ0F0MUw1b0hxM2dkV3JQQVZrNG8wd0lMU1lzRDh0blYvRytDQlVOWHhPbDA9In19LCJkc3NlRW52ZWxvcGUiOnsicGF5bG9hZCI6ImV5SmZkSGx3WlNJNkltaDBkSEJ6T2k4dmFXNHRkRzkwYnk1cGJ5OVRkR0YwWlcxbGJuUXZkakVpTENKemRXSnFaV04wSWpwYmV5SnVZVzFsSWpvaVkyOXVabWxuSWl3aVpHbG5aWE4wSWpwN0luTm9ZVEkxTmlJNklqUTROREJoT1RjelpESmtaV0ZsTnpRd09UQTRZbVZtTWpJek0yRTRNakJsTWpSa1ptWXpaREZsT1RCallUTm1NRFV5TkdNMk56UTBNakppTnpoaE5Ua2lmWDFkTENKd2NtVmthV05oZEdWVWVYQmxJam9pYUhSMGNITTZMeTkwYVc1bWIybHNMbk5vTDJOdmJtWnBaeTkyTVNJc0luQnlaV1JwWTJGMFpTSTZlMzE5IiwicGF5bG9hZFR5cGUiOiJhcHBsaWNhdGlvbi92bmQuaW4tdG90bytqc29uIiwic2lnbmF0dXJlcyI6W3sic2lnIjoiTUVZQ0lRRDdZSmtrY2VFRU5vQW13TTVXdFFSQ2c4RjVCTWVBcU1NS3B6Y25COVlFMndJaEFPcmx0WUgyTVBLc3lsUWNTVkNoNFNuWVFvRzJEQ050Yk16L0RQYzBOS2hKIn1dfX0=",
+      "digest_hex": "4840a973d2deae740908bef2233a820e24dff3d1e90ca3f0524c674422b78a59",
+      "policy": {
+        "keys": [
+          {
+            "certificate_der_hex": "308201333081dba003020102020101300a06082a8648ce3d04030230243122302006035504030c19656862702073796e7468657469632072656769737472792031301e170d3235303130313030303030305a170d3335303130313030303030305a30243122302006035504030c19656862702073796e74686574696320726567697374727920313059301306072a8648ce3d020106082a8648ce3d030107034200043aa202e2b7d26b1652142ca23cde2ab3b92a46ecbbab1426c196e9d7a3566734beaab735388ca5f5ec98cf6cef7118ea7e54af64715fffbb0254d5df7375eb2c300a06082a8648ce3d040302034700304402205cdc844e1382178f0e924eca0133a78ad2d5c78aadfb32cd2ba6662a2c5f0b08022002dd4be681eade0756acf015938a34c082d262c0fcb6757f1be08150d5f13a5d"
+          }
+        ],
+        "require_observer_time": true,
+        "sct_threshold": 0,
+        "subject_selector": "any",
+        "tlog_threshold": 0
+      },
+      "trusted_root_ref": "sigstore-production"
+    },
+    "operation": "sigstore_verify",
+    "source": "synthetic:conformance/tools/sigstore_fixtures.py (synthetic_fixtures)",
+    "tags": [
+      "dsse",
+      "key-policy",
+      "pinned-certificate",
+      "synthetic",
+      "v0.3"
+    ]
+  }
+]
