@@ -28,7 +28,7 @@ repositories { mavenCentral() }
 
 // Shared by the JVM library and the Android compile check (android/).
 val ehbpDependencies by extra(listOf(
-    "org.bouncycastle:bcprov-jdk18on:1.79",
+    "org.bouncycastle:bcprov-jdk18on:1.85",
     "com.squareup.okhttp3:okhttp:4.12.0",
     "org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0",
 ))
