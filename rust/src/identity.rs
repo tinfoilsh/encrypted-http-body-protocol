@@ -4,7 +4,6 @@ use hpke::{
     kem::{Kem, X25519HkdfSha256},
     setup_sender, Deserializable, OpModeS, Serializable,
 };
-use rand::{rngs::StdRng, SeedableRng};
 
 use crate::{
     derive::frame_chunk,
@@ -173,12 +172,10 @@ impl ServerIdentity {
     }
 
     pub(crate) fn request_encryptor(&self) -> Result<RequestEncryptor> {
-        let mut csprng = StdRng::from_os_rng();
-        let (enc, sender) = setup_sender::<Aead, Kdf, KemSuite, _>(
+        let (enc, sender) = setup_sender::<Aead, Kdf, KemSuite>(
             &OpModeS::Base,
             &self.public_key,
             HPKE_REQUEST_INFO,
-            &mut csprng,
         )
         .map_err(|err| {
             Error::Coded(
@@ -277,8 +274,7 @@ mod tests {
 
     #[test]
     fn encrypts_request_body_for_hpke_receiver() {
-        let mut csprng = StdRng::from_os_rng();
-        let (private_key, public_key) = KemSuite::gen_keypair(&mut csprng);
+        let (private_key, public_key) = KemSuite::gen_keypair();
         let identity = ServerIdentity {
             key_id: KEY_ID,
             public_key,
@@ -319,8 +315,7 @@ mod tests {
 
     #[test]
     fn large_request_body_is_split_into_bounded_frames() {
-        let mut csprng = StdRng::from_os_rng();
-        let (private_key, public_key) = KemSuite::gen_keypair(&mut csprng);
+        let (private_key, public_key) = KemSuite::gen_keypair();
         let identity = ServerIdentity {
             key_id: KEY_ID,
             public_key,
@@ -359,8 +354,7 @@ mod tests {
 
     #[test]
     fn empty_request_body_is_plaintext() {
-        let mut csprng = StdRng::from_os_rng();
-        let (_, public_key) = KemSuite::gen_keypair(&mut csprng);
+        let (_, public_key) = KemSuite::gen_keypair();
         let identity = ServerIdentity {
             key_id: KEY_ID,
             public_key,
@@ -371,8 +365,7 @@ mod tests {
 
     #[test]
     fn encrypts_multiple_request_chunks_in_one_context() {
-        let mut csprng = StdRng::from_os_rng();
-        let (private_key, public_key) = KemSuite::gen_keypair(&mut csprng);
+        let (private_key, public_key) = KemSuite::gen_keypair();
         let identity = ServerIdentity {
             key_id: KEY_ID,
             public_key,
