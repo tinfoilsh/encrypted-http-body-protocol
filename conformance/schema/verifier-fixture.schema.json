@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tinfoil.sh/ehbp/conformance/verifier-fixture.schema.json",
+  "title": "Verifier conformance fixture",
+  "description": "One language-neutral Tinfoil v3 attestation verification case (verifier/SPEC.md), materialized from a tinfoil-conformance vectors/v3 case. `operation` is the tinfoil-conformance stage; `inputs` carries the exact document bytes (base64), the verifier nonce, the pinned repository, the optional pinned clock and the trust anchors the case was produced under. Files under test-vectors/verifier/ are JSON arrays of these objects; an anchor `ref` names test-vectors/verifier/trust/<name>.json, whose content is the inline form of the same anchor.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "source", "operation", "inputs", "expect", "tags", "spec_ref"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+    "source": {"type": "string", "description": "The tinfoil-conformance fixture path, with the repository name."},
+    "description": {"type": "string"},
+    "operation": {
+      "description": "The tinfoil-conformance stage, as its adapters name it (verify-attestation-v3 is the end-to-end stage).",
+      "enum": ["v3-check-envelope", "v3-authenticate-provenance", "v3-assemble-policy", "v3-authenticate-quote", "verify-attestation-v3"]
+    },
+    "spec_ref": {
+      "type": "string",
+      "description": "The rule ids of tinfoil-conformance docs/SPEC_COVERAGE_V3.md the case exercises, with the Tinfoil specification sections the catalog cites; a layer-level citation when the case names no rule."
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["document_json", "nonce_hex", "repo", "trust"],
+      "properties": {
+        "document_json": {"type": "string", "contentEncoding": "base64", "description": "Exact v3 attestation document bytes, base64 (may be malformed on purpose)."},
+        "nonce_hex": {"type": "string", "pattern": "^([0-9a-f]{2})*$", "description": "The verifier's nonce; empty for the block stages that do not check it."},
+        "repo": {"type": "string", "pattern": "^[^/]+/[^/]+$", "description": "The pinned code repository (owner/name); the endorsement identity."},
+        "verification_time_unix": {"type": "integer", "minimum": 1, "description": "The pinned appraisal clock, seconds since the epoch. Absent: the case verifies at the current time (tag needs-clock)."},
+        "trust": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The anchors. An absent member means the stage does not consume that anchor; the tag embedded-roots marks cases whose source leaves every anchor to the verifier's embedded production roots, which are then named here.",
+          "properties": {
+            "amd": {
+              "type": "array",
+              "minItems": 1,
+              "description": "AMD SEV-SNP product chains, each the ASK and the ARK (KDS cert_chain order).",
+              "items": {"oneOf": [{"$ref": "#/$defs/ref"}, {"$ref": "#/$defs/amd_chain"}]}
+            },
+            "intel": {"oneOf": [{"$ref": "#/$defs/ref"}, {"$ref": "#/$defs/intel_root"}]},
+            "sigstore": {"oneOf": [{"$ref": "#/$defs/ref"}, {"$ref": "#/$defs/sigstore_root"}]}
+          }
+        }
+      }
+    },
+    "expect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome", "error_code", "tinfoil_code", "note"],
+      "properties": {
+        "outcome": {"enum": ["ok", "error"]},
+        "error_code": {"type": "null", "description": "A code of verifier/SPEC.md; null until the specification pins it (see note)."},
+        "tinfoil_code": {
+          "type": ["string", "null"],
+          "description": "The layer code tinfoil-conformance expects; null on acceptance.",
+          "enum": [null, "ENVELOPE_REJECTED", "PROVENANCE_REJECTED", "QUOTE_REJECTED", "POLICY_REJECTED", "MALFORMED_INPUT"]
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Verified facts the source pins on acceptance.",
+          "properties": {
+            "code_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "code_measurement": {"$ref": "#/$defs/measurement"},
+            "enclave_measurement": {"$ref": "#/$defs/measurement"},
+            "tls_public_key_fp": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "hpke_public_key": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          }
+        },
+        "note": {"type": "string"}
+      }
+    },
+    "tags": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"}, "uniqueItems": true}
+  },
+  "$defs": {
+    "ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref"],
+      "properties": {"ref": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"}}
+    },
+    "amd_chain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ask_pem", "ark_pem"],
+      "properties": {"ask_pem": {"$ref": "#/$defs/pem"}, "ark_pem": {"$ref": "#/$defs/pem"}}
+    },
+    "intel_root": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["root_pem"],
+      "properties": {"root_pem": {"$ref": "#/$defs/pem"}}
+    },
+    "sigstore_root": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trusted_root_json"],
+      "properties": {"trusted_root_json": {"type": "string", "contentEncoding": "base64", "description": "Exact trusted root bytes, base64."}}
+    },
+    "pem": {"type": "string", "pattern": "^-----BEGIN CERTIFICATE-----\n[\\s\\S]*-----END CERTIFICATE-----\n?$"},
+    "measurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "registers"],
+      "properties": {"type": {"type": "string"}, "registers": {"type": "array", "items": {"type": "string"}}}
+    }
+  }
+}
