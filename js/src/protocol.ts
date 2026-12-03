@@ -21,3 +21,11 @@ export const HPKE_CONFIG = {
   KDF: 0x0001, // HKDF SHA256
   AEAD: 0x0002 // AES-256-GCM
 } as const;
+
+/** Supported KEMs, most preferred first, with public key and enc sizes (SPEC 3.2). */
+export const KEMS = [
+  { id: 0x647a, npk: 1216, nenc: 1120 }, // MLKEM768-X25519
+  { id: 0x0020, npk: 32, nenc: 32 }, // DHKEM(X25519, HKDF-SHA256)
+] as const;
+
+export const REQUEST_ENC_LENGTHS: readonly number[] = KEMS.map((k) => k.nenc);

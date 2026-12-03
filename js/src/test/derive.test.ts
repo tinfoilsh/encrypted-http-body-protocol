@@ -60,7 +60,7 @@ describe('deriveResponseKeys', () => {
 
     await assert.rejects(
       async () => deriveResponseKeys(exportedSecret, shortEnc, responseNonce),
-      /request enc must be 32 bytes/
+      /request enc must be 1120 or 32 bytes/
     );
   });
 

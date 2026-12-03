@@ -5,8 +5,8 @@ import {
   KDF_HKDF_SHA256,
   AEAD_AES_256_GCM,
 } from 'hpke';
-import { KEM_DHKEM_X25519_HKDF_SHA256 } from '@panva/hpke-noble';
-import { PROTOCOL, HPKE_CONFIG, REQUEST_FRAME_BYTES } from './protocol.js';
+import { KEM_DHKEM_X25519_HKDF_SHA256, KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
+import { PROTOCOL, HPKE_CONFIG, KEMS, REQUEST_ENC_LENGTHS, REQUEST_FRAME_BYTES } from './protocol.js';
 import {
   deriveResponseKeys,
   decryptChunk,
@@ -15,7 +15,6 @@ import {
   HPKE_REQUEST_INFO,
   EXPORT_LABEL,
   EXPORT_LENGTH,
-  REQUEST_ENC_LENGTH,
   RESPONSE_NONCE_LENGTH,
   ResponseKeyMaterial,
 } from './derive.js';
@@ -49,19 +48,37 @@ export interface SessionRecoveryToken {
 }
 
 /**
- * Creates a new CipherSuite for X25519/HKDF-SHA256/AES-256-GCM
+ * Creates a new CipherSuite for the given KEM with HKDF-SHA256/AES-256-GCM
  *
  * The KDF and AEAD come from the Web Cryptography implementations in `hpke`
  * so bulk work runs at native speed regardless of JIT availability. The KEM
  * stays on `@panva/hpke-noble` because Web Cryptography X25519 is not yet
  * available in every supported runtime, and it runs once per request.
  */
-function createSuite(): CipherSuite {
+function createSuite(kemId: number): CipherSuite {
   return new CipherSuite(
-    KEM_DHKEM_X25519_HKDF_SHA256,
+    kemId === 0x647a ? KEM_MLKEM768_X25519 : KEM_DHKEM_X25519_HKDF_SHA256,
     KDF_HKDF_SHA256,
     AEAD_AES_256_GCM
   );
+}
+
+/** KEM id for a raw public key, by its length (SPEC 3.2); undefined if no KEM matches. */
+function kemIdForPublicKey(publicKey: Uint8Array): number | undefined {
+  return KEMS.find((k) => k.npk === publicKey.length)?.id;
+}
+
+/**
+ * ML-KEM encapsulation keys pack 12-bit coefficients that must be below
+ * q = 3329 (FIPS 203); noble skips that check, so do it here.
+ */
+function validMlkemKey(publicKey: Uint8Array): boolean {
+  for (let i = 0; i + 3 <= 1152; i += 3) {
+    const a = publicKey[i] | ((publicKey[i + 1] & 0x0f) << 8);
+    const b = (publicKey[i + 1] >> 4) | (publicKey[i + 2] << 4);
+    if (a >= 3329 || b >= 3329) return false;
+  }
+  return true;
 }
 
 /**
@@ -71,21 +88,23 @@ export class Identity {
   private suite: CipherSuite;
   private publicKey: Key;
   private privateKey: Key;
+  readonly kemId: number;
 
-  constructor(suite: CipherSuite, publicKey: Key, privateKey: Key) {
+  constructor(suite: CipherSuite, publicKey: Key, privateKey: Key, kemId: number = HPKE_CONFIG.KEM) {
     this.suite = suite;
     this.publicKey = publicKey;
     this.privateKey = privateKey;
+    this.kemId = kemId;
   }
 
   /**
-   * Generate a new identity with X25519 key pair
+   * Generate a new identity (X25519 by default; pass 0x647a for MLKEM768-X25519)
    */
-  static async generate(): Promise<Identity> {
-    const suite = createSuite();
+  static async generate(kemId: number = HPKE_CONFIG.KEM): Promise<Identity> {
+    const suite = createSuite(kemId);
     const { publicKey, privateKey } = await suite.GenerateKeyPair(true); // extractable
 
-    return new Identity(suite, publicKey, privateKey);
+    return new Identity(suite, publicKey, privateKey, kemId);
   }
 
   /**
@@ -93,13 +112,14 @@ export class Identity {
    */
   static async fromJSON(json: string): Promise<Identity> {
     const data = JSON.parse(json);
-    const suite = createSuite();
+    const kemId = kemIdForPublicKey(new Uint8Array(data.publicKey)) ?? HPKE_CONFIG.KEM;
+    const suite = createSuite(kemId);
 
     // Deserialize keys using the suite
     const publicKey = await suite.DeserializePublicKey(new Uint8Array(data.publicKey));
     const privateKey = await suite.DeserializePrivateKey(new Uint8Array(data.privateKey), true);
 
-    return new Identity(suite, publicKey, privateKey);
+    return new Identity(suite, publicKey, privateKey, kemId);
   }
 
   /**
@@ -142,7 +162,7 @@ export class Identity {
    * Implements RFC 9458 format
    */
   async marshalConfig(): Promise<Uint8Array> {
-    const kemId = HPKE_CONFIG.KEM;
+    const kemId = this.kemId;
     const kdfId = HPKE_CONFIG.KDF;
     const aeadId = HPKE_CONFIG.AEAD;
 
@@ -184,69 +204,72 @@ export class Identity {
   }
 
   /**
-   * Unmarshal public configuration from server
+   * Unmarshal public configuration from server: parses the concatenated
+   * key_configs and uses the most preferred supported KEM (SPEC 3.2).
    */
   static async unmarshalPublicConfig(data: Uint8Array): Promise<Identity> {
     let offset = 0;
+    let best: { kemId: number; publicKeyBytes: Uint8Array } | undefined;
 
-    // Fixed header: key id (1) || KEM id (2) || X25519 key (32) || suites length (2)
-    if (data.length < 37) {
-      throw new InvalidKeyConfigError('truncated key config');
-    }
+    for (;;) {
+      // Fixed header: key id (1) || KEM id (2)
+      if (data.length - offset < 3) {
+        throw new InvalidKeyConfigError('truncated key config');
+      }
 
-    // Read Key ID
-    const keyId = data[offset++];
+      // Read Key ID
+      offset++;
 
-    // Read KEM ID
-    const kemId = (data[offset++] << 8) | data[offset++];
-    if (kemId !== HPKE_CONFIG.KEM) {
-      throw new UnsupportedSuiteError(`unsupported KEM: 0x${kemId.toString(16).padStart(4, '0')}`);
-    }
+      // Read KEM ID
+      const kemId = (data[offset++] << 8) | data[offset++];
+      const kem = KEMS.find((k) => k.id === kemId);
+      if (!kem) {
+        // An unknown KEM's public key length is unknown, so nothing after it
+        // can be read; that is only an error when no earlier config was usable.
+        if (best) break;
+        throw new UnsupportedSuiteError(`unsupported KEM: 0x${kemId.toString(16).padStart(4, '0')}`);
+      }
 
-    // Read Public Key (32 bytes for X25519)
-    const publicKeySize = 32;
-    const publicKeyBytes = data.slice(offset, offset + publicKeySize);
-    offset += publicKeySize;
+      // Read Public Key || suites length (2)
+      if (data.length - offset < kem.npk + 2) {
+        throw new InvalidKeyConfigError('truncated key config');
+      }
+      const publicKeyBytes = data.slice(offset, offset + kem.npk);
+      offset += kem.npk;
 
-    // Read Cipher Suites Length
-    const cipherSuitesLength = (data[offset++] << 8) | data[offset++];
-    if (cipherSuitesLength % 4 !== 0) {
-      throw new InvalidKeyConfigError('cipher suites length must be a multiple of 4');
-    }
-    if (offset + cipherSuitesLength > data.length) {
-      throw new InvalidKeyConfigError('truncated cipher suites');
-    }
-    if (cipherSuitesLength === 0) {
-      throw new InvalidKeyConfigError('no cipher suites found in config');
-    }
-    if (cipherSuitesLength !== 4) {
-      throw new UnsupportedSuiteError(`expected exactly one cipher suite, got ${cipherSuitesLength / 4}`);
-    }
+      // Read Cipher Suites Length
+      const cipherSuitesLength = (data[offset++] << 8) | data[offset++];
+      if (cipherSuitesLength % 4 !== 0) {
+        throw new InvalidKeyConfigError('cipher suites length must be a multiple of 4');
+      }
+      if (offset + cipherSuitesLength > data.length) {
+        throw new InvalidKeyConfigError('truncated cipher suites');
+      }
+      if (cipherSuitesLength === 0) {
+        throw new InvalidKeyConfigError('no cipher suites found in config');
+      }
+      if (cipherSuitesLength !== 4) {
+        throw new UnsupportedSuiteError(`expected exactly one cipher suite, got ${cipherSuitesLength / 4}`);
+      }
 
-    // Parse all cipher suites (each suite is 4 bytes: 2 for KDF, 2 for AEAD)
-    const suites = [];
-    const cipherSuitesEnd = offset + cipherSuitesLength;
-    while (offset < cipherSuitesEnd) {
+      // Each suite is 4 bytes: 2 for KDF, 2 for AEAD
       const kdfId = (data[offset++] << 8) | data[offset++];
       const aeadId = (data[offset++] << 8) | data[offset++];
-      suites.push({ kdfId, aeadId });
+
+      // Validate that we support this cipher suite
+      if (kdfId !== HPKE_CONFIG.KDF || aeadId !== HPKE_CONFIG.AEAD) {
+        throw new UnsupportedSuiteError(
+          `unsupported cipher suite: KDF=0x${kdfId.toString(16)}, AEAD=0x${aeadId.toString(16)}`
+        );
+      }
+
+      if (!best || KEMS.indexOf(kem) < KEMS.findIndex((k) => k.id === best!.kemId)) {
+        best = { kemId, publicKeyBytes };
+      }
+      if (offset >= data.length) break;
     }
 
-    if (suites.length === 0) {
-      throw new InvalidKeyConfigError('no cipher suites found in config');
-    }
-
-    // Use the first cipher suite
-    const firstSuite = suites[0];
-
-    // Validate that we support this cipher suite
-    if (firstSuite.kdfId !== HPKE_CONFIG.KDF || firstSuite.aeadId !== HPKE_CONFIG.AEAD) {
-      throw new UnsupportedSuiteError(
-        `unsupported cipher suite: KDF=0x${firstSuite.kdfId.toString(16)}, AEAD=0x${firstSuite.aeadId.toString(16)}`
-      );
-    }
-
-    return Identity.fromPublicKeyBytes(publicKeyBytes);
+    return Identity.fromPublicKeyBytes(best.publicKeyBytes);
   }
 
   /**
@@ -263,8 +286,8 @@ export class Identity {
     } catch (error) {
       throw new InvalidKeyConfigError(`invalid public key hex: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
-    if (publicKeyBytes.length !== 32) {
-      throw new InvalidKeyConfigError(`invalid public key length: expected 32, got ${publicKeyBytes.length}`);
+    if (kemIdForPublicKey(publicKeyBytes) === undefined) {
+      throw new InvalidKeyConfigError(`invalid public key length: expected 32 or 1216, got ${publicKeyBytes.length}`);
     }
 
     return Identity.fromPublicKeyBytes(publicKeyBytes);
@@ -279,11 +302,18 @@ export class Identity {
    * a private key for client-side use.
    */
   private static async fromPublicKeyBytes(publicKeyBytes: Uint8Array): Promise<Identity> {
-    const suite = createSuite();
-    const publicKey = await suite.DeserializePublicKey(publicKeyBytes);
+    const kemId = kemIdForPublicKey(publicKeyBytes) ?? HPKE_CONFIG.KEM;
+    const suite = createSuite(kemId);
+    let publicKey: Key;
+    try {
+      if (kemId === 0x647a && !validMlkemKey(publicKeyBytes)) throw new Error('ML-KEM coefficient out of range');
+      publicKey = await suite.DeserializePublicKey(publicKeyBytes);
+    } catch (error) {
+      throw new InvalidKeyConfigError(`invalid public key: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
     const placeholderPrivateKey = await suite.DeserializePrivateKey(new Uint8Array(32), false);
 
-    return new Identity(suite, publicKey, placeholderPrivateKey);
+    return new Identity(suite, publicKey, placeholderPrivateKey, kemId);
   }
 
   /**
@@ -449,8 +479,8 @@ export function deserializeSessionRecoveryToken(json: string): SessionRecoveryTo
     if (token.exportedSecret.length !== EXPORT_LENGTH) {
       throw new Error(`exported secret must be ${EXPORT_LENGTH} bytes, got ${token.exportedSecret.length}`);
     }
-    if (token.requestEnc.length !== REQUEST_ENC_LENGTH) {
-      throw new Error(`request enc must be ${REQUEST_ENC_LENGTH} bytes, got ${token.requestEnc.length}`);
+    if (!REQUEST_ENC_LENGTHS.includes(token.requestEnc.length)) {
+      throw new Error(`request enc must be ${REQUEST_ENC_LENGTHS.join(' or ')} bytes, got ${token.requestEnc.length}`);
     }
     return token;
   } catch (error) {
@@ -673,222 +703,222 @@ export function encryptFrames(
   // Returns the next frame's plaintext (valid until the next call) or null at EOF.
   async function nextPlaintext(): Promise<Uint8Array | null> {
     for (;;) {
-      if (offset >= chunk.byteLength) {
-        if (sourceDone) break;
-        const { done, value } = await reader.read();
-        if (done) { sourceDone = true; break; }
-        chunk = value;
-        offset = 0;
-        continue;
+        if (offset >= chunk.byteLength) {
+          if (sourceDone) break;
+          const { done, value } = await reader.read();
+          if (done) { sourceDone = true; break; }
+          chunk = value;
+          offset = 0;
+          continue;
+        }
+        if (staged === 0 && chunk.byteLength - offset >= REQUEST_FRAME_BYTES) {
+          const out = chunk.subarray(offset, offset + REQUEST_FRAME_BYTES);
+          offset += REQUEST_FRAME_BYTES;
+          return out;
+        }
+        const n = Math.min(REQUEST_FRAME_BYTES - staged, chunk.byteLength - offset);
+        staging.set(chunk.subarray(offset, offset + n), staged);
+        staged += n;
+        offset += n;
+        if (staged === REQUEST_FRAME_BYTES) {
+          staged = 0;
+          return staging;
+        }
       }
-      if (staged === 0 && chunk.byteLength - offset >= REQUEST_FRAME_BYTES) {
-        const out = chunk.subarray(offset, offset + REQUEST_FRAME_BYTES);
-        offset += REQUEST_FRAME_BYTES;
+      if (staged > 0) {
+        const out = staging.subarray(0, staged);
+        staged = 0;
         return out;
       }
-      const n = Math.min(REQUEST_FRAME_BYTES - staged, chunk.byteLength - offset);
-      staging.set(chunk.subarray(offset, offset + n), staged);
-      staged += n;
-      offset += n;
-      if (staged === REQUEST_FRAME_BYTES) {
-        staged = 0;
-        return staging;
-      }
+      return null;
     }
-    if (staged > 0) {
-      const out = staging.subarray(0, staged);
-      staged = 0;
-      return out;
-    }
-    return null;
+
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const plaintext = await nextPlaintext();
+          if (plaintext === null) {
+            controller.close();
+            return;
+          }
+          const sealed = await ctx.Seal(plaintext);
+          const frame = new Uint8Array(4 + sealed.byteLength);
+          new DataView(frame.buffer).setUint32(0, sealed.byteLength, false);
+          frame.set(sealed, 4);
+          controller.enqueue(frame);
+        } catch (err) {
+          // Mirror createDecryptStream: a failed pull releases the source.
+          reader.cancel(err).catch(() => {});
+          throw err;
+        }
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    });
   }
 
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
+  /**
+   * Browser sink for the sealed frames. Bodies up to SPOOL_THRESHOLD_BYTES stay
+   * in memory as one Blob of frames, so ordinary requests never touch disk;
+   * only a body that grows past the threshold spills to an Origin Private File
+   * System file, which both engines then stream from disk. A known-size source
+   * above the threshold spills from the first frame instead of buffering.
+   * Memory is bounded by the threshold plus one frame.
+   * ponytail: Safari exposes OPFS only through sync access handles in a worker,
+   * so it stays in memory; a worker-based spool is the upgrade path.
+   */
+  async function spool(
+    frames: ReadableStream<Uint8Array>,
+    knownSize?: number
+  ): Promise<{ body: BodyInit; cleanup?: () => Promise<void> }> {
+    const threshold = spoolThreshold();
+    const parts: Uint8Array[] = [];
+    let buffered = 0;
+    let file: { writer: FileSystemWritableFileStream; handle: FileSystemFileHandle; cleanup: () => Promise<void> } | undefined;
+    const reader = frames.getReader();
+
+    // Opens the spool file, writes what is buffered so far in order, and drops
+    // the buffer. Returns false (and keeps buffering) when OPFS cannot take it.
+    const spill = async (remaining: number | undefined): Promise<boolean> => {
+      const opened = await openSpoolFile(remaining);
+      if (!opened) return false;
       try {
-        const plaintext = await nextPlaintext();
-        if (plaintext === null) {
-          controller.close();
-          return;
-        }
-        const sealed = await ctx.Seal(plaintext);
-        const frame = new Uint8Array(4 + sealed.byteLength);
-        new DataView(frame.buffer).setUint32(0, sealed.byteLength, false);
-        frame.set(sealed, 4);
-        controller.enqueue(frame);
+        for (const part of parts) await opened.writer.write(part as unknown as BufferSource);
       } catch (err) {
-        // Mirror createDecryptStream: a failed pull releases the source.
-        reader.cancel(err).catch(() => {});
+        await opened.writer.abort(err).catch(() => {});
+        await opened.cleanup().catch(() => {});
         throw err;
       }
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  });
-}
+      parts.length = 0;
+      file = opened;
+      return true;
+    };
 
-/**
- * Browser sink for the sealed frames. Bodies up to SPOOL_THRESHOLD_BYTES stay
- * in memory as one Blob of frames, so ordinary requests never touch disk;
- * only a body that grows past the threshold spills to an Origin Private File
- * System file, which both engines then stream from disk. A known-size source
- * above the threshold spills from the first frame instead of buffering.
- * Memory is bounded by the threshold plus one frame.
- * ponytail: Safari exposes OPFS only through sync access handles in a worker,
- * so it stays in memory; a worker-based spool is the upgrade path.
- */
-async function spool(
-  frames: ReadableStream<Uint8Array>,
-  knownSize?: number
-): Promise<{ body: BodyInit; cleanup?: () => Promise<void> }> {
-  const threshold = spoolThreshold();
-  const parts: Uint8Array[] = [];
-  let buffered = 0;
-  let file: { writer: FileSystemWritableFileStream; handle: FileSystemFileHandle; cleanup: () => Promise<void> } | undefined;
-  const reader = frames.getReader();
-
-  // Opens the spool file, writes what is buffered so far in order, and drops
-  // the buffer. Returns false (and keeps buffering) when OPFS cannot take it.
-  const spill = async (remaining: number | undefined): Promise<boolean> => {
-    const opened = await openSpoolFile(remaining);
-    if (!opened) return false;
     try {
-      for (const part of parts) await opened.writer.write(part as unknown as BufferSource);
+      let spillRefused = false;
+      if (knownSize !== undefined && framedSize(knownSize) > threshold) {
+        spillRefused = !(await spill(framedSize(knownSize)));
+      }
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (file) {
+          await file.writer.write(value as unknown as BufferSource); // awaited per frame: backpressure keeps memory at one frame
+          continue;
+        }
+        parts.push(value);
+        buffered += value.byteLength;
+        if (buffered > threshold && !spillRefused) spillRefused = !(await spill(undefined));
+      }
     } catch (err) {
-      await opened.writer.abort(err).catch(() => {});
-      await opened.cleanup().catch(() => {});
+      // Release the caller's source (the frame stream forwards the cancel) and
+      // abort any writable: an errored one cannot be closed, and aborting keeps
+      // the original error (quota exhausted mid-body, I/O failure) as the one
+      // that surfaces.
+      await reader.cancel(err).catch(() => {});
+      if (file) {
+        await file.writer.abort(err).catch(() => {});
+        await file.cleanup().catch(() => {});
+      }
       throw err;
     }
-    parts.length = 0;
-    file = opened;
-    return true;
-  };
 
-  try {
-    let spillRefused = false;
-    if (knownSize !== undefined && framedSize(knownSize) > threshold) {
-      spillRefused = !(await spill(framedSize(knownSize)));
-    }
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (file) {
-        await file.writer.write(value as unknown as BufferSource); // awaited per frame: backpressure keeps memory at one frame
-        continue;
-      }
-      parts.push(value);
-      buffered += value.byteLength;
-      if (buffered > threshold && !spillRefused) spillRefused = !(await spill(undefined));
-    }
-  } catch (err) {
-    // Release the caller's source (the frame stream forwards the cancel) and
-    // abort any writable: an errored one cannot be closed, and aborting keeps
-    // the original error (quota exhausted mid-body, I/O failure) as the one
-    // that surfaces.
-    await reader.cancel(err).catch(() => {});
-    if (file) {
+    if (!file) return { body: new Blob(parts as BlobPart[]) };
+    try {
+      await file.writer.close();
+      return { body: await file.handle.getFile(), cleanup: file.cleanup };
+    } catch (err) {
+      // Finalization failed (close or getFile): same abort-and-remove path, so
+      // no spool file is left behind and the original error propagates.
       await file.writer.abort(err).catch(() => {});
       await file.cleanup().catch(() => {});
+      throw err;
     }
-    throw err;
   }
 
-  if (!file) return { body: new Blob(parts as BlobPart[]) };
-  try {
-    await file.writer.close();
-    return { body: await file.handle.getFile(), cleanup: file.cleanup };
-  } catch (err) {
-    // Finalization failed (close or getFile): same abort-and-remove path, so
-    // no spool file is left behind and the original error propagates.
-    await file.writer.abort(err).catch(() => {});
-    await file.cleanup().catch(() => {});
-    throw err;
+  /**
+   * Creates the OPFS spool file, or returns undefined when OPFS is unavailable
+   * or its quota cannot hold `expectedBytes` (twice that, since Chromium's
+   * quota tracks free disk and shrinks while the spool is written).
+   */
+  async function openSpoolFile(
+    expectedBytes: number | undefined
+  ): Promise<{ writer: FileSystemWritableFileStream; handle: FileSystemFileHandle; cleanup: () => Promise<void> } | undefined> {
+    const storage = (globalThis as { navigator?: { storage?: StorageManager } }).navigator?.storage;
+    const canSpool =
+      typeof storage?.getDirectory === 'function' &&
+      typeof (globalThis as { FileSystemFileHandle?: { prototype: { createWritable?: unknown } } })
+        .FileSystemFileHandle?.prototype?.createWritable === 'function';
+    if (!canSpool) return undefined;
+    const root = await storage.getDirectory();
+    // Sweep first: a stale spool from a dead page could otherwise hold the
+    // quota that this upload needs and keep every later upload in memory.
+    await sweepOrphanedSpools(root);
+    if (typeof storage.estimate === 'function') {
+      const { quota = 0, usage = 0 } = await storage.estimate();
+      const need = expectedBytes ?? spoolThreshold();
+      if (quota - usage < need * 2) return undefined;
+    }
+    const name = `${SPOOL_PREFIX}${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    // Removal failures propagate: a leftover file is ciphertext only, but the
+    // caller should know it is still there rather than assume it is gone.
+    const cleanup = () => root.removeEntry(name);
+    const handle = await root.getFileHandle(name, { create: true });
+    try {
+      return { writer: await handle.createWritable(), handle, cleanup };
+    } catch (err) {
+      await cleanup().catch(() => {});
+      throw err;
+    }
   }
-}
 
-/**
- * Creates the OPFS spool file, or returns undefined when OPFS is unavailable
- * or its quota cannot hold `expectedBytes` (twice that, since Chromium's
- * quota tracks free disk and shrinks while the spool is written).
- */
-async function openSpoolFile(
-  expectedBytes: number | undefined
-): Promise<{ writer: FileSystemWritableFileStream; handle: FileSystemFileHandle; cleanup: () => Promise<void> } | undefined> {
-  const storage = (globalThis as { navigator?: { storage?: StorageManager } }).navigator?.storage;
-  const canSpool =
-    typeof storage?.getDirectory === 'function' &&
-    typeof (globalThis as { FileSystemFileHandle?: { prototype: { createWritable?: unknown } } })
-      .FileSystemFileHandle?.prototype?.createWritable === 'function';
-  if (!canSpool) return undefined;
-  const root = await storage.getDirectory();
-  // Sweep first: a stale spool from a dead page could otherwise hold the
-  // quota that this upload needs and keep every later upload in memory.
-  await sweepOrphanedSpools(root);
-  if (typeof storage.estimate === 'function') {
-    const { quota = 0, usage = 0 } = await storage.estimate();
-    const need = expectedBytes ?? spoolThreshold();
-    if (quota - usage < need * 2) return undefined;
+  /** Framed bytes a body may reach in memory before it spills to OPFS. */
+  export const SPOOL_THRESHOLD_BYTES = 64 * 1024 * 1024;
+  /** @internal test hook: lower the threshold so the spill path runs on small bodies. */
+  export let spoolThresholdOverride: number | undefined;
+  export function setSpoolThresholdForTests(bytes: number | undefined): void { spoolThresholdOverride = bytes; }
+  function spoolThreshold(): number { return spoolThresholdOverride ?? SPOOL_THRESHOLD_BYTES; }
+
+  const SPOOL_PREFIX = 'ehbp-spool-';
+  const SPOOL_ORPHAN_AGE_MS = 60 * 60 * 1000;
+
+  /** Encrypted size of a body of `size` plaintext bytes: 4-byte length and 16-byte tag per frame. */
+  function framedSize(size: number): number {
+    return size + Math.max(1, Math.ceil(size / REQUEST_FRAME_BYTES)) * 20;
   }
-  const name = `${SPOOL_PREFIX}${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  // Removal failures propagate: a leftover file is ciphertext only, but the
-  // caller should know it is still there rather than assume it is gone.
-  const cleanup = () => root.removeEntry(name);
-  const handle = await root.getFileHandle(name, { create: true });
-  try {
-    return { writer: await handle.createWritable(), handle, cleanup };
-  } catch (err) {
-    await cleanup().catch(() => {});
-    throw err;
+
+  /**
+   * A spool outlives its request only if the page died between upload and
+   * cleanup. Such files hold ciphertext, never keys, but there is no reason to
+   * keep them: remove ours that are older than an hour (younger ones may belong
+   * to a concurrent upload in another tab of the same origin).
+   */
+  async function sweepOrphanedSpools(root: FileSystemDirectoryHandle): Promise<void> {
+    const entries = (root as unknown as { keys?: () => AsyncIterable<string> }).keys?.();
+    if (!entries) return;
+    const cutoff = Date.now() - SPOOL_ORPHAN_AGE_MS;
+    for await (const name of entries) {
+      if (!name.startsWith(SPOOL_PREFIX)) continue;
+      const born = Number(name.slice(SPOOL_PREFIX.length).split('-')[0]);
+      if (Number.isFinite(born) && born < cutoff) await root.removeEntry(name).catch(() => {});
+    }
   }
-}
 
-/** Framed bytes a body may reach in memory before it spills to OPFS. */
-export const SPOOL_THRESHOLD_BYTES = 64 * 1024 * 1024;
-/** @internal test hook: lower the threshold so the spill path runs on small bodies. */
-export let spoolThresholdOverride: number | undefined;
-export function setSpoolThresholdForTests(bytes: number | undefined): void { spoolThresholdOverride = bytes; }
-function spoolThreshold(): number { return spoolThresholdOverride ?? SPOOL_THRESHOLD_BYTES; }
-
-const SPOOL_PREFIX = 'ehbp-spool-';
-const SPOOL_ORPHAN_AGE_MS = 60 * 60 * 1000;
-
-/** Encrypted size of a body of `size` plaintext bytes: 4-byte length and 16-byte tag per frame. */
-function framedSize(size: number): number {
-  return size + Math.max(1, Math.ceil(size / REQUEST_FRAME_BYTES)) * 20;
-}
-
-/**
- * A spool outlives its request only if the page died between upload and
- * cleanup. Such files hold ciphertext, never keys, but there is no reason to
- * keep them: remove ours that are older than an hour (younger ones may belong
- * to a concurrent upload in another tab of the same origin).
- */
-async function sweepOrphanedSpools(root: FileSystemDirectoryHandle): Promise<void> {
-  const entries = (root as unknown as { keys?: () => AsyncIterable<string> }).keys?.();
-  if (!entries) return;
-  const cutoff = Date.now() - SPOOL_ORPHAN_AGE_MS;
-  for await (const name of entries) {
-    if (!name.startsWith(SPOOL_PREFIX)) continue;
-    const born = Number(name.slice(SPOOL_PREFIX.length).split('-')[0]);
-    if (Number.isFinite(born) && born < cutoff) await root.removeEntry(name).catch(() => {});
+  // One copy at most: the frames go into a Blob as parts instead of being
+  // concatenated into a second body-sized buffer.
+  async function collect(stream: ReadableStream<Uint8Array>): Promise<Blob> {
+    const parts: Uint8Array[] = [];
+    for (const reader = stream.getReader(); ;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+    }
+    return new Blob(parts as BlobPart[]);
   }
-}
 
-// One copy at most: the frames go into a Blob as parts instead of being
-// concatenated into a second body-sized buffer.
-async function collect(stream: ReadableStream<Uint8Array>): Promise<Blob> {
-  const parts: Uint8Array[] = [];
-  for (const reader = stream.getReader(); ;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parts.push(value);
+  /** @internal true where fetch streams a ReadableStream body (Node). */
+  export function canStreamUpload(): boolean {
+    const proc = (globalThis as { process?: { versions?: { node?: string } } }).process;
+    return typeof proc?.versions?.node === 'string';
   }
-  return new Blob(parts as BlobPart[]);
-}
-
-/** @internal true where fetch streams a ReadableStream body (Node). */
-export function canStreamUpload(): boolean {
-  const proc = (globalThis as { process?: { versions?: { node?: string } } }).process;
-  return typeof proc?.versions?.node === 'string';
-}
