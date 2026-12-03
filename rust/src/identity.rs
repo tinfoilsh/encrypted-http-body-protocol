@@ -29,7 +29,7 @@ enum PublicKey {
     Mlkem768X25519(<XWing as Kem>::PublicKey),
 }
 
-/// Supported KEMs, most preferred first (SPEC 3.2), with their Npk.
+/// Supported KEMs (SPEC 3.2) with their Npk.
 const SUPPORTED_KEMS: [(u16, usize); 2] = [
     (KEM_MLKEM768_X25519, MLKEM768_X25519_PUBLIC_KEY_LENGTH),
     (KEM_X25519_HKDF_SHA256, REQUEST_ENC_LENGTH),
@@ -89,8 +89,10 @@ impl ServerIdentity {
     }
 
     /// Parses the concatenated key_configs of a keys response and keeps the
-    /// one with the most preferred supported KEM (SPEC 3.2). Parsing stops at
-    /// a config whose KEM is unknown, since its public key length is unknown.
+    /// one for the first MLKEM768-X25519 config (SPEC 3.2). Every config is
+    /// validated, but X25519 configs are never selected; without a hybrid
+    /// config the result is `UnsupportedSuite`. Parsing stops at a config
+    /// whose KEM is unknown, since its public key length is unknown.
     pub fn unmarshal_public_config(data: &[u8]) -> Result<Self> {
         let mut offset = 0usize;
         let mut hybrid: Option<Self> = None;

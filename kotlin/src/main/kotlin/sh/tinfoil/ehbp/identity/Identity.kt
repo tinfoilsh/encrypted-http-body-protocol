@@ -131,9 +131,10 @@ fun fromPublicKeyHex(publicKeyHex: String): Identity =
 
 /**
  * UnmarshalPublicConfig parses the concatenated key_configs of a keys response
- * and returns the identity for the most preferred supported KEM (SPEC 3.2).
- * Parsing stops at a config whose KEM is unknown, since its public key length
- * is unknown; that is an error only when no earlier config was usable.
+ * and returns the identity for the first MLKEM768-X25519 config (SPEC 3.2).
+ * Every config is validated, but X25519 configs are never selected; without a
+ * hybrid config the result is UnsupportedSuite. Parsing stops at a config
+ * whose KEM is unknown, since its public key length is unknown.
  */
 fun unmarshalPublicConfig(data: ByteArray): Identity {
     val s = ByteBuffer.wrap(data)

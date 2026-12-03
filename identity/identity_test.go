@@ -243,7 +243,7 @@ func TestUnmarshalPublicConfigRejectsUnpinnedSuite(t *testing.T) {
 		offset int
 		value  byte
 	}{
-		"P-256 KEM":     {2, 0x10},
+		"P-256 KEM":     {1, 0x00}, // with byte 2 below: 0x647a -> 0x0010
 		"HKDF-SHA512":   {1222, 0x03},
 		"ChaCha20 AEAD": {1224, 0x03},
 	}
@@ -251,6 +251,9 @@ func TestUnmarshalPublicConfigRejectsUnpinnedSuite(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			data := append([]byte(nil), config...)
 			data[tc.offset] = tc.value
+			if name == "P-256 KEM" {
+				data[2] = 0x10
+			}
 			_, err := UnmarshalPublicConfig(data)
 			assert.Equal(t, protocol.UnsupportedSuite, protocol.CodeOf(err))
 		})
