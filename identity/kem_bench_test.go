@@ -45,9 +45,9 @@ func BenchmarkRequestSetup(b *testing.B) {
 	}
 }
 
-// Cost of parsing a single-KEM key config (includes public key validation).
+// Cost of parsing a key config (includes public key validation).
 func BenchmarkParseConfig(b *testing.B) {
-	for name, kem := range map[string]hpke.KEM{"x25519": hpke.DHKEM(ecdh.X25519()), "mlkem768-x25519": hpke.MLKEM768X25519()} {
+	for name, kem := range map[string]hpke.KEM{"mlkem768-x25519": hpke.MLKEM768X25519()} {
 		server, err := NewIdentityForKEM(kem)
 		if err != nil {
 			b.Fatal(err)

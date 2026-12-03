@@ -13,7 +13,7 @@ import {
 import { encryptFrames, setSpoolThresholdForTests, type SessionRecoveryToken } from '../identity.js';
 import { PROTOCOL } from '../protocol.js';
 import { CipherSuite, KDF_HKDF_SHA256, AEAD_AES_256_GCM } from 'hpke';
-import { KEM_DHKEM_X25519_HKDF_SHA256 } from '@panva/hpke-noble';
+import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
 import {
   bytesToHex,
   deriveResponseKeys,
@@ -67,7 +67,7 @@ async function buildEncryptedResponse(
   const ciphertext = encryptedRequestBody.slice(4);
 
   const suite = new CipherSuite(
-    KEM_DHKEM_X25519_HKDF_SHA256,
+    KEM_MLKEM768_X25519,
     KDF_HKDF_SHA256,
     AEAD_AES_256_GCM
   );
@@ -286,7 +286,7 @@ describe('Transport', () => {
     const testName = 'Integration Test User';
 
     const serverPubKeyHex = await transport.getServerPublicKeyHex();
-    assert.strictEqual(serverPubKeyHex.length, 64, 'Server public key should be 64 hex chars (32 bytes)');
+    assert.strictEqual(serverPubKeyHex.length, 2432, 'Server public key should be 2432 hex chars (1216 bytes)');
 
     // Make actual POST request to /secure endpoint
     const response = await transport.post(`${serverURL}/secure`, testName, {
@@ -946,7 +946,7 @@ describe('Transport', () => {
     assert(context);
     const body = new Uint8Array(await encrypted.arrayBuffer());
 
-    const suite = new CipherSuite(KEM_DHKEM_X25519_HKDF_SHA256, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
+    const suite = new CipherSuite(KEM_MLKEM768_X25519, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
     const recipient = await suite.SetupRecipient(serverIdentity.getPrivateKey(), context.requestEnc, {
       info: new TextEncoder().encode(HPKE_REQUEST_INFO),
     });
@@ -985,7 +985,7 @@ describe('Transport', () => {
       assert.deepStrictEqual(blobs, [4], 'one Blob built from the four frame parts');
       const body = new Uint8Array(await encrypted.arrayBuffer());
 
-      const suite = new CipherSuite(KEM_DHKEM_X25519_HKDF_SHA256, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
+      const suite = new CipherSuite(KEM_MLKEM768_X25519, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
       const recipient = await suite.SetupRecipient(serverIdentity.getPrivateKey(), context.requestEnc, {
         info: new TextEncoder().encode(HPKE_REQUEST_INFO),
       });
@@ -1073,7 +1073,7 @@ describe('Transport', () => {
     return { captured, install, restore: () => { globalThis.fetch = originalFetch; } };
   }
   async function openFrames(body: Uint8Array, encHex: string) {
-    const suite = new CipherSuite(KEM_DHKEM_X25519_HKDF_SHA256, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
+    const suite = new CipherSuite(KEM_MLKEM768_X25519, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
     const recipient = await suite.SetupRecipient(serverIdentity.getPrivateKey(), hexToBytes(encHex), {
       info: new TextEncoder().encode(HPKE_REQUEST_INFO),
     });

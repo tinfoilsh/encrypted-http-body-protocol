@@ -69,13 +69,19 @@ final class IdentityTests: XCTestCase {
         config.append(0x00)
         config.append(0x02)
 
-        let identity = try Identity(config: config)
-
-        // Verify the parsed identity can encrypt (proves config was parsed correctly)
-        let plaintext = Data("test".utf8)
-        let (encrypted, context) = try identity.encryptRequest(body: plaintext)
-        XCTAssertGreaterThan(encrypted.count, 4)
-        XCTAssertEqual(context.requestEnc.count, 32)
+        // X25519 only: selected where the hybrid is unavailable, rejected where it is (SPEC 3.2)
+        let chosen = try Identity.select(try Identity.parseConfigs(config), hybridAvailable: false)
+        XCTAssertEqual(chosen.key, publicKeyBytes)
+        XCTAssertThrowsError(try Identity.select(try Identity.parseConfigs(config), hybridAvailable: true)) { error in
+            XCTAssertEqual((error as? EHBPError)?.code, .unsupportedSuite)
+        }
+        if Identity.hybridAvailable {
+            XCTAssertThrowsError(try Identity(config: config))
+        } else {
+            let (encrypted, context) = try Identity(config: config).encryptRequest(body: Data("test".utf8))
+            XCTAssertGreaterThan(encrypted.count, 4)
+            XCTAssertEqual(context.requestEnc.count, 32)
+        }
     }
 
     func testIdentityFromConfigWithWrongKEM() {

@@ -108,7 +108,7 @@ class Identity internal constructor(
 }
 
 /** NewIdentity generates a new key pair for one of the supported KEMs. */
-fun newIdentity(kemId: Int = KemId): Identity {
+fun newIdentity(kemId: Int = KemIdMlkem768X25519): Identity {
     require(kemId in kemSizes) { "unsupported KEM: 0x%04x".format(kemId) }
     val kp = newHpke(kemId).generatePrivateKey()
     return Identity(kemId, kp.public, kp)
@@ -137,13 +137,16 @@ fun fromPublicKeyHex(publicKeyHex: String): Identity =
  */
 fun unmarshalPublicConfig(data: ByteArray): Identity {
     val s = ByteBuffer.wrap(data)
-    var best: Identity? = null
+    var hybrid: Identity? = null
     while (true) {
-        val (id, kemID) = parseConfig(s)
-        if (id == null) return best ?: throw ProtocolError(Code.UnsupportedSuite, "unsupported KEM: 0x%04x".format(kemID))
-        if (best == null || kemSizes.keys.indexOf(id.kem()) < kemSizes.keys.indexOf(best.kem())) best = id
-        if (!s.hasRemaining()) return best
+        val (id, _) = parseConfig(s)
+        if (id == null) break // unknown KEM: its Npk is unknown, nothing after it can be read
+        if (hybrid == null && id.kem() == KemIdMlkem768X25519) hybrid = id
+        if (!s.hasRemaining()) break
     }
+    // X25519 configs are validated above but never selected: a client that
+    // implements the hybrid must not be downgraded by a stripped config (SPEC 3.2).
+    return hybrid ?: throw ProtocolError(Code.UnsupportedSuite, "no MLKEM768-X25519 key config")
 }
 
 /** Reads one key_config; a null identity means its KEM is not supported. */

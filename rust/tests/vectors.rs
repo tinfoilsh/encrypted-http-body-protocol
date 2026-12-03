@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use tinfoil_ehbp::{
-    derive_response_keys, ServerIdentity, SessionRecoveryToken, AEAD_AES_256_GCM, KDF_HKDF_SHA256,
-    KEM_X25519_HKDF_SHA256, KEY_ID,
+    derive_response_keys, Code, ServerIdentity, SessionRecoveryToken, AEAD_AES_256_GCM,
+    KDF_HKDF_SHA256, KEM_X25519_HKDF_SHA256, KEY_ID,
 };
 
 #[derive(Deserialize)]
@@ -122,32 +122,11 @@ fn parses_and_marshals_public_config() {
     config.extend_from_slice(&KDF_HKDF_SHA256.to_be_bytes());
     config.extend_from_slice(&AEAD_AES_256_GCM.to_be_bytes());
 
-    let identity = ServerIdentity::unmarshal_public_config(&config).unwrap();
+    let identity = ServerIdentity::from_public_key_bytes(&public_key).unwrap();
 
-    assert_eq!(identity.public_key_bytes(), public_key);
     assert_eq!(identity.marshal_public_config(), config);
+    // A client that implements the hybrid never selects an X25519-only body (SPEC 3.2).
+    let err = ServerIdentity::unmarshal_public_config(&config).unwrap_err();
+    assert_eq!(err.code(), Some(Code::UnsupportedSuite));
 }
 
-#[test]
-fn parses_first_public_config_and_ignores_additional_configs() {
-    let first_public_key = [7u8; 32];
-    let second_public_key = [8u8; 32];
-
-    let mut config = Vec::new();
-    config.push(KEY_ID);
-    config.extend_from_slice(&KEM_X25519_HKDF_SHA256.to_be_bytes());
-    config.extend_from_slice(&first_public_key);
-    config.extend_from_slice(&(4u16).to_be_bytes());
-    config.extend_from_slice(&KDF_HKDF_SHA256.to_be_bytes());
-    config.extend_from_slice(&AEAD_AES_256_GCM.to_be_bytes());
-    config.push(KEY_ID);
-    config.extend_from_slice(&KEM_X25519_HKDF_SHA256.to_be_bytes());
-    config.extend_from_slice(&second_public_key);
-    config.extend_from_slice(&(4u16).to_be_bytes());
-    config.extend_from_slice(&KDF_HKDF_SHA256.to_be_bytes());
-    config.extend_from_slice(&AEAD_AES_256_GCM.to_be_bytes());
-
-    let identity = ServerIdentity::unmarshal_public_config(&config).unwrap();
-
-    assert_eq!(identity.public_key_bytes(), first_public_key);
-}

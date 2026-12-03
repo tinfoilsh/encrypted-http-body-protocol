@@ -183,25 +183,26 @@ class ServerIdentity:
 
     @classmethod
     def unmarshal_public_config(cls, data: bytes) -> ServerIdentity:
-        """Select the most preferred supported KEM among concatenated configs (SPEC 3.2).
+        """Select the MLKEM768-X25519 config among concatenated configs (SPEC 3.2).
 
-        Parsing stops at a config whose KEM is unknown, since its public key
-        length is unknown; that is an error only when nothing usable preceded it.
+        Every config up to the end or the first unknown KEM is validated, but
+        X25519 configs are never selected: a client that implements the hybrid
+        must not be downgraded by a stripped config.
         """
-        best: Optional[ServerIdentity] = None
+        hybrid: Optional[ServerIdentity] = None
         offset = 0
         while True:
             parsed, offset_or_kem = cls._parse_config(data, offset)
-            if parsed is None:
-                if best is None:
-                    raise UnsupportedSuiteError(f"unsupported KEM: 0x{offset_or_kem:04x}")
-                return best
+            if parsed is None:  # unknown KEM: its Npk is unknown, nothing after it can be read
+                break
             offset = offset_or_kem
-            ranks = list(KEM_SIZES)
-            if best is None or ranks.index(parsed._kem_id) < ranks.index(best._kem_id):
-                best = parsed
+            if hybrid is None and parsed._kem_id == KEM_MLKEM768_X25519:
+                hybrid = parsed
             if offset >= len(data):
-                return best
+                break
+        if hybrid is None:
+            raise UnsupportedSuiteError("no MLKEM768-X25519 key config")
+        return hybrid
 
     @classmethod
     def _parse_config(cls, data: bytes, offset: int) -> tuple[Optional[ServerIdentity], int]:

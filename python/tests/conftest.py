@@ -12,7 +12,9 @@ from typing import Optional
 
 import httpx
 import pytest
-from pyhpke import AEADId, CipherSuite, KDFId, KEMId
+from pyhpke import AEADId, CipherSuite, KDFId
+from pyhpke.aead import AEAD
+from pyhpke.kdf import KDF
 
 from ehbp import Client, ServerIdentity
 from ehbp.derive import derive_response_keys, encrypt_chunk, frame_chunk
@@ -23,7 +25,7 @@ from ehbp.protocol import (
     EXPORT_LENGTH,
     HPKE_REQUEST_INFO,
     KDF_HKDF_SHA256,
-    KEM_X25519_HKDF_SHA256,
+    KEM_MLKEM768_X25519,
     KEY_CONFIG_PROBLEM_TYPE,
     KEY_ID,
     KEYS_MEDIA_TYPE,
@@ -33,14 +35,13 @@ from ehbp.protocol import (
     RESPONSE_NONCE_HEADER,
     RESPONSE_NONCE_LENGTH,
 )
+from ehbp.xwing import XWing
 
 DEFAULT_BASE_URL = "https://server.example/"
 
 
 def _new_suite() -> CipherSuite:
-    return CipherSuite.new(
-        KEMId.DHKEM_X25519_HKDF_SHA256, KDFId.HKDF_SHA256, AEADId.AES256_GCM
-    )
+    return CipherSuite(XWing(), KDF(KDFId.HKDF_SHA256, b""), AEAD(AEADId.AES256_GCM))
 
 
 class MockServer:
@@ -57,7 +58,7 @@ class MockServer:
 
     def config_bytes(self) -> bytes:
         config = bytearray([KEY_ID])
-        config += KEM_X25519_HKDF_SHA256.to_bytes(2, "big")
+        config += KEM_MLKEM768_X25519.to_bytes(2, "big")
         config += self.public_key_bytes
         config += (4).to_bytes(2, "big")
         config += KDF_HKDF_SHA256.to_bytes(2, "big")

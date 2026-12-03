@@ -59,13 +59,14 @@ key_config(X25519) || key_config(MLKEM768-X25519)
 
 - Old clients read the first config, use X25519, ignore the rest. Unchanged.
 - New clients parse configs in sequence until the data ends or a KEM ID
-  whose `Npk` they do not know appears, then pick by **client** preference:
-  0x647a over 0x0020. Server order cannot express preference because old
-  clients force X25519 first.
-- `UNSUPPORTED_SUITE` when no parsed config has a supported KEM. Any parsed
-  config with more than one cipher suite or an unknown KDF/AEAD rejects the
-  whole key configuration, as SPEC 3.2 says: a server has no business
-  advertising a broken config.
+  whose `Npk` they do not know appears, then **require** 0x647a: an X25519
+  config is validated but never selected, so an on-path attacker who strips
+  the hybrid config gets `UNSUPPORTED_SUITE`, not a downgrade. The only
+  exception is a platform without the hybrid (Swift below OS 26), which
+  takes X25519.
+- Any parsed config with more than one cipher suite or an unknown KDF/AEAD
+  rejects the whole key configuration, as SPEC 3.2 says: a server has no
+  business advertising a broken config.
 
 Server-side dispatch: the request carries no key id, so the server picks
 the private key by `enc` length (32 or 1120). The two lengths are
@@ -128,16 +129,18 @@ parser. Every one of those lines changes.
 
 ## 6. Rollout
 
-1. **Spec + fixtures + oracle** (one PR on this repo). Fixtures fail on
-   every SDK; that is the spec.
-2. **SDK clients** (six PRs). Each: X-Wing KEM, multi-config selection,
-   length relaxations, harness green. Release all six.
-3. **Servers advertise dual configs**, X25519 first. Lives outside this
-   repo (the EHBP middleware deployment in cvmimage). New clients switch
-   to X-Wing on their next key fetch; old clients see nothing.
-4. **Drop X25519** once no supported client version predates step 2.
+1. **Spec + fixtures + oracle + six SDK clients** (this PR). Each client:
+   X-Wing KEM, multi-config parsing, hybrid required, length relaxations,
+   harness green. Do not release the clients yet.
+2. **Servers advertise dual configs**, X25519 first, and the attestation
+   binds the hybrid key. Lives outside this repo (the EHBP middleware
+   deployment in cvmimage). Old clients see nothing.
+3. **Release the six clients.** They fail against any server that still
+   serves X25519 only, so step 2 must be complete everywhere first.
+4. **Drop X25519** once no supported client version predates step 3.
    Blockers to track: Swift clients on macOS/iOS below 26 stay on X25519
-   until the package floor is raised; any pinned app SDK versions.
+   until the package floor is raised (they are the one remaining downgrade
+   surface); any pinned app SDK versions.
 
 ## 7. Risks
 

@@ -280,14 +280,15 @@ public final class Identity: Sendable {
     }
 
     /// SPEC 3.2 preference: MLKEM768-X25519 where usable, else X25519.
+    /// A platform that has the hybrid requires it: X25519 configs are validated
+    /// but never selected, so a stripped config cannot downgrade the client (SPEC 3.2).
+    /// Below OS 26 the hybrid is unusable and X25519 is the only option.
     static func select(_ parsed: [(kem: UInt16, key: Data)], hybridAvailable: Bool) throws -> (kem: UInt16, key: Data) {
-        if hybridAvailable, let hybrid = parsed.first(where: { $0.kem == HPKEConfig.kemMLKEM768X25519 }) {
-            return hybrid
+        let wanted = hybridAvailable ? HPKEConfig.kemMLKEM768X25519 : HPKEConfig.kem
+        guard let chosen = parsed.first(where: { $0.kem == wanted }) else {
+            throw EHBPError(.unsupportedSuite, hybridAvailable ? "no MLKEM768-X25519 key config" : "no X25519 key config; MLKEM768-X25519 requires macOS 26 / iOS 26")
         }
-        guard let x25519 = parsed.first(where: { $0.kem == HPKEConfig.kem }) else {
-            throw EHBPError(.unsupportedSuite, "no key config with a KEM this platform supports")
-        }
-        return x25519
+        return chosen
     }
 
     /// Encrypts a request body as a sequence of framed chunks (SPEC 4.3).
