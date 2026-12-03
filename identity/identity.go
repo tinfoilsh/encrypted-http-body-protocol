@@ -247,10 +247,10 @@ func (i *Identity) ConfigHandler(w http.ResponseWriter, r *http.Request) {
 
 // UnmarshalPublicConfig parses the concatenated key_configs of a keys
 // response and returns a public-key-only identity for the first
-// MLKEM768-X25519 config (SPEC 3.2). Every config is validated, but X25519
-// configs are never selected; without a hybrid config the result is
-// UNSUPPORTED_SUITE. Parsing stops at a config whose KEM is not supported,
-// since its public key length is unknown.
+// MLKEM768-X25519 config (SPEC 3.2). Parsing stops at a config whose KEM is
+// not supported, since its public key length is unknown; every config before
+// that point is validated, but X25519 configs are never selected. Without a
+// hybrid config the result is UNSUPPORTED_SUITE.
 func UnmarshalPublicConfig(data []byte) (*Identity, error) {
 	s := cryptobyte.String(data)
 	var hybrid *Identity

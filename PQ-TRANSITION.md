@@ -1,8 +1,9 @@
 # Transition to a hybrid post-quantum KEM
 
 Status: 2026-12-03. Step 1 is implemented in this tree (spec, Go server
-and oracle, fixtures, all six clients, hybrid required); the six-runner
-harness is green with every runner on 0x647a. Steps 2 to 4 are not started;
+and oracle, fixtures, all six clients, hybrid required except Swift below
+macOS/iOS 26, which selects X25519); the six-runner harness is green with
+every runner on 0x647a, the Swift runner being on macOS 26. Steps 2 to 4 are not started;
 step 2 lives outside this repo.
 
 ## 1. Choice: MLKEM768-X25519 (X-Wing), KEM ID 0x647a
