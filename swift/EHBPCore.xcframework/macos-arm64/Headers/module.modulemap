@@ -1,0 +1,4 @@
+module EHBPCore {
+    header "ehbp.h"
+    export *
+}
