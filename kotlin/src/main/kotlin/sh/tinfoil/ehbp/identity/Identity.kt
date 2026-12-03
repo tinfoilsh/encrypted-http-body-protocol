@@ -5,19 +5,30 @@ package sh.tinfoil.ehbp.identity
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.bouncycastle.crypto.hpke.HPKE
 import org.bouncycastle.crypto.params.AsymmetricKeyParameter
-import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import sh.tinfoil.ehbp.protocol.Code
 import sh.tinfoil.ehbp.protocol.ProtocolError
 import java.io.InputStream
 import java.nio.ByteBuffer
 
-// RFC 9180 identifiers of the single suite SPEC 3.2 pins.
+// RFC 9180 / draft-ietf-hpke-pq identifiers of the suites SPEC 3.2 allows.
 const val KemId = 0x0020 // DHKEM(X25519, HKDF-SHA256)
+const val KemIdMlkem768X25519 = 0x647a // MLKEM768-X25519 (X-Wing)
 const val KdfId = 0x0001 // HKDF-SHA256
 const val AeadId = 0x0002 // AES-256-GCM
 
+/** Npk to Nenc of the supported KEMs, most preferred first (SPEC 3.2). */
+internal val kemSizes = linkedMapOf(KemIdMlkem768X25519 to (1216 to 1120), KemId to (32 to 32))
+
+internal fun validRequestEncLength(n: Int) = kemSizes.values.any { it.second == n }
+
 // BouncyCastle's HPKE object holds a stateful HMAC, so one instance per operation.
-internal fun newHpke() = HPKE(HPKE.mode_base, HPKE.kem_X25519_SHA256, HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM256)
+internal fun newHpke(kemId: Int) = HPKE(HPKE.mode_base, kemId.toShort(), HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM256)
+
+private fun deserializePublicKey(kemId: Int, bytes: ByteArray): AsymmetricKeyParameter = try {
+    newHpke(kemId).deserializePublicKey(bytes)
+} catch (e: RuntimeException) { // e.g. the ML-KEM modulus check
+    throw ProtocolError(Code.InvalidKeyConfig, "invalid public key: ${e.message}")
+}
 
 // Hand-rolled hex (java.util.HexFormat needs Android API 34).
 internal fun hexEncode(b: ByteArray): String {
@@ -62,10 +73,11 @@ internal fun InputStream.readFully(n: Int): ByteArray {
 }
 
 class Identity internal constructor(
+    private val kemId: Int,
     private val pk: AsymmetricKeyParameter,
     private val sk: AsymmetricCipherKeyPair?,
 ) {
-    fun kem() = KemId
+    fun kem() = kemId
     fun kdf() = KdfId
     fun aead() = AeadId
 
@@ -76,38 +88,40 @@ class Identity internal constructor(
     fun privateKey(): AsymmetricCipherKeyPair? = sk
 
     /** MarshalPublicKey returns a binary representation of the public key. */
-    fun marshalPublicKey(): ByteArray = (pk as X25519PublicKeyParameters).encoded
+    fun marshalPublicKey(): ByteArray = newHpke(kemId).serializePublicKey(pk)
 
     /** MarshalPublicKeyHex returns a hex string representation of the public key. */
     fun marshalPublicKeyHex(): String = hexEncode(marshalPublicKey())
 
     /** MarshalConfig returns a binary representation of the identity compatible with RFC 9458 application/ohttp-keys. */
-    fun marshalConfig(): ByteArray =
-        ByteBuffer.allocate(1 + 2 + RequestEncLength + 2 + 4)
+    fun marshalConfig(): ByteArray {
+        val pkBytes = marshalPublicKey()
+        return ByteBuffer.allocate(1 + 2 + pkBytes.size + 2 + 4)
             .put(0) // Key ID
-            .putShort(KemId.toShort())
-            .put(marshalPublicKey())
+            .putShort(kemId.toShort())
+            .put(pkBytes)
             .putShort(4) // length of the single (kdf, aead) pair
             .putShort(KdfId.toShort())
             .putShort(AeadId.toShort())
             .array()
+    }
 }
 
-/** NewIdentity generates a new key pair. */
-fun newIdentity(): Identity {
-    val kp = newHpke().generatePrivateKey()
-    return Identity(kp.public, kp)
+/** NewIdentity generates a new key pair for one of the supported KEMs. */
+fun newIdentity(kemId: Int = KemId): Identity {
+    val kp = newHpke(kemId).generatePrivateKey()
+    return Identity(kemId, kp.public, kp)
 }
 
 /**
  * FromPublicKeyBytes builds a public-key-only identity from a raw HPKE public
- * key using the pinned suite. The resulting identity can encrypt requests but never decrypt.
+ * key; the KEM follows from the key length (SPEC 3.2). The resulting identity
+ * can encrypt requests but never decrypt.
  */
 fun fromPublicKeyBytes(publicKey: ByteArray): Identity {
-    if (publicKey.size != RequestEncLength) {
-        throw ProtocolError(Code.InvalidKeyConfig, "invalid public key: expected $RequestEncLength bytes, got ${publicKey.size}")
-    }
-    return Identity(X25519PublicKeyParameters(publicKey), null)
+    val kemId = kemSizes.entries.firstOrNull { it.value.first == publicKey.size }?.key
+        ?: throw ProtocolError(Code.InvalidKeyConfig, "invalid public key: ${publicKey.size} bytes is not the Npk of a supported KEM")
+    return Identity(kemId, deserializePublicKey(kemId, publicKey), null)
 }
 
 /** FromPublicKeyHex builds a public-key-only identity from a hex-encoded HPKE public key. */
@@ -115,22 +129,33 @@ fun fromPublicKeyHex(publicKeyHex: String): Identity =
     fromPublicKeyBytes(hexDecodeOrNull(publicKeyHex) ?: throw ProtocolError(Code.InvalidKeyConfig, "invalid public key hex"))
 
 /**
- * UnmarshalPublicConfig unmarshals a keys config into an identity. Only the first
- * key_config is read; trailing configs are ignored (SPEC 3.2).
+ * UnmarshalPublicConfig parses the concatenated key_configs of a keys response
+ * and returns the identity for the most preferred supported KEM (SPEC 3.2).
+ * Parsing stops at a config whose KEM is unknown, since its public key length
+ * is unknown; that is an error only when no earlier config was usable.
  */
 fun unmarshalPublicConfig(data: ByteArray): Identity {
     val s = ByteBuffer.wrap(data)
+    var best: Identity? = null
+    while (true) {
+        val (id, kemID) = parseConfig(s)
+        if (id == null) return best ?: throw ProtocolError(Code.UnsupportedSuite, "unsupported KEM: 0x%04x".format(kemID))
+        if (best == null || kemSizes.keys.indexOf(id.kem()) < kemSizes.keys.indexOf(best.kem())) best = id
+        if (!s.hasRemaining()) return best
+    }
+}
+
+/** Reads one key_config; a null identity means its KEM is not supported. */
+private fun parseConfig(s: ByteBuffer): Pair<Identity?, Int> {
     fun invalid(): Nothing = throw ProtocolError(Code.InvalidKeyConfig, "invalid config")
 
     if (s.remaining() < 3) invalid()
     s.get() // key id
     val kemID = s.short.toInt() and 0xffff
-    // SPEC 3.2 defines a single suite; a config advertising any other KEM,
-    // KDF, or AEAD is unsupported, not negotiable.
-    if (kemID != KemId) throw ProtocolError(Code.UnsupportedSuite, "unsupported KEM: 0x%04x".format(kemID))
+    val npk = kemSizes[kemID]?.first ?: return null to kemID
 
-    if (s.remaining() < RequestEncLength) invalid()
-    val publicKeyBytes = ByteArray(RequestEncLength).also { s.get(it) }
+    if (s.remaining() < npk) invalid()
+    val publicKeyBytes = ByteArray(npk).also { s.get(it) }
 
     if (s.remaining() < 2) invalid()
     val suitesLen = s.short.toInt() and 0xffff
@@ -142,7 +167,7 @@ fun unmarshalPublicConfig(data: ByteArray): Identity {
         suites += (s.short.toInt() and 0xffff) to (s.short.toInt() and 0xffff)
     }
 
-    val pk = X25519PublicKeyParameters(publicKeyBytes)
+    val pk = deserializePublicKey(kemID, publicKeyBytes)
 
     if (suites.isEmpty()) throw ProtocolError(Code.InvalidKeyConfig, "no cipher suites found in config")
     // SPEC 3.2 defines exactly one suite; a list of several is not a negotiation we support.
@@ -150,5 +175,5 @@ fun unmarshalPublicConfig(data: ByteArray): Identity {
     if (suites[0] != KdfId to AeadId) {
         throw ProtocolError(Code.UnsupportedSuite, "unsupported cipher suite: KDF=0x%04x, AEAD=0x%04x".format(suites[0].first, suites[0].second))
     }
-    return Identity(pk, null)
+    return Identity(kemID, pk, null) to kemID
 }

@@ -12,7 +12,6 @@ import okhttp3.Request
 import okhttp3.Response
 import sh.tinfoil.ehbp.identity.Identity
 import sh.tinfoil.ehbp.identity.KeyConfigError
-import sh.tinfoil.ehbp.identity.RequestEncLength
 import sh.tinfoil.ehbp.identity.SessionRecoveryToken
 import sh.tinfoil.ehbp.identity.decryptResponseWithToken
 import sh.tinfoil.ehbp.identity.encryptRequestWithContext
@@ -261,16 +260,11 @@ private fun syncServerPublicKey(server: HttpUrl, httpClient: OkHttpClient): Iden
         if (resp.code != 200) throw ProtocolError(Code.InvalidKeyConfig, "server returned status ${resp.code}")
         val contentType = resp.header("Content-Type").orEmpty()
         if (!isMediaType(contentType, KeysMediaType)) throw ProtocolError(Code.InvalidKeyConfig, "server returned invalid content type: $contentType")
-        // Only the first key_config is used. Its suite list has a uint16 length,
-        // so reading that config alone bounds discovery memory even when the
-        // endpoint sends an unbounded stream of trailing configs or junk.
+        // Every key_config must be read since the preferred KEM may come last
+        // (SPEC 3.2); the cap bounds discovery memory against an endless stream.
+        // shortcut: configs past 64 KiB are cut off and fail as truncated, raise if a server ever advertises that many.
         val stream = resp.body?.byteStream() ?: throw ProtocolError(Code.InvalidKeyConfig, "server returned no key configuration")
-        val prefixLength = 1 + 2 + RequestEncLength + 2
-        val prefix = stream.readFully(prefixLength)
-        if (prefix.size < prefixLength) return unmarshalPublicConfig(prefix)
-        val suitesLength = ((prefix[prefixLength - 2].toInt() and 0xff) shl 8) or
-            (prefix[prefixLength - 1].toInt() and 0xff)
-        return unmarshalPublicConfig(prefix + stream.readFully(suitesLength))
+        return unmarshalPublicConfig(stream.readFully(MaxKeysBodyLength))
     }
 }
 
@@ -279,6 +273,8 @@ private fun syncServerPublicKey(server: HttpUrl, httpClient: OkHttpClient): Iden
  * on server and returns a Transport bound to that origin. The same httpClient
  * sends the encrypted requests, so callers can supply a TLS-pinned client.
  */
+private const val MaxKeysBodyLength = 64 * 1024
+
 fun newTransport(server: String, httpClient: OkHttpClient = OkHttpClient()): Transport {
     val origin = parseOrigin(server)
     return Transport(syncServerPublicKey(origin, httpClient), httpClient, origin)

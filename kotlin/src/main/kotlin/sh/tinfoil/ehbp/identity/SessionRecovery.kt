@@ -54,8 +54,8 @@ class SessionRecoveryToken(val exportedSecret: ByteArray, val requestEnc: ByteAr
             if (exportedSecret.size != ExportLength) {
                 throw ProtocolError(Code.InvalidToken, "exportedSecret must be $ExportLength bytes, got ${exportedSecret.size}")
             }
-            if (requestEnc.size != RequestEncLength) {
-                throw ProtocolError(Code.InvalidToken, "requestEnc must be $RequestEncLength bytes, got ${requestEnc.size}")
+            if (!validRequestEncLength(requestEnc.size)) {
+                throw ProtocolError(Code.InvalidToken, "requestEnc must be the Nenc of a supported KEM, got ${requestEnc.size}")
             }
             return SessionRecoveryToken(exportedSecret, requestEnc)
         }
