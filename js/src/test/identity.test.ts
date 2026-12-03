@@ -47,6 +47,15 @@ describe('Identity', () => {
     assert(originalHex === restoredHex, 'Public keys should match');
     assert(original.getPrivateKey().type === 'private', 'Private key should have type "private"');
     assert(restored.getPrivateKey().type === 'private', 'Private key should have type "private"');
+    assert.strictEqual(restored.kemId, 0x647a);
+    // fromJSON runs the ML-KEM coefficient check like fromPublicKeyBytes
+    const data = JSON.parse(json);
+    data.publicKey = Array(1216).fill(0xff);
+    await assert.rejects(Identity.fromJSON(JSON.stringify(data)), InvalidKeyConfigError);
+  });
+
+  it('should reject generating an identity for an unknown KEM', async () => {
+    await assert.rejects(Identity.generate(0x0010), UnsupportedSuiteError);
   });
 
   it('should marshal configuration', async () => {
