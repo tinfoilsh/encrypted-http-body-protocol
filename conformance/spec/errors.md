@@ -11,7 +11,7 @@ does produce; the mismatch is a fix target, not grounds to relax the fixture.
 | Code | side | SPEC ref | Meaning |
 | --- | --- | --- | --- |
 | `INVALID_KEY_CONFIG` | client | 3.1, 3.2 | Config unparseable: truncated, bad public key, no suites, or wrong discovery content type / status. |
-| `UNSUPPORTED_SUITE` | client | 3.2 | Config advertises a KEM/KDF/AEAD other than X25519-HKDF-SHA256 / HKDF-SHA256 / AES-256-GCM. |
+| `UNSUPPORTED_SUITE` | client | 3.2 | No parsed config has a supported KEM (MLKEM768-X25519 or X25519-HKDF-SHA256), or a parsed config has a KDF/AEAD other than HKDF-SHA256 / AES-256-GCM, or more than one suite. |
 | `INVALID_ENCAPSULATED_KEY` | server | 4.1, 4.2, 5.4.1 | Request `Ehbp-Encapsulated-Key` missing, duplicated, not hex, or wrong length. |
 | `HPKE_SETUP_FAILED` | both | 5.4.1 | HPKE setup or decapsulation failed. |
 | `MISSING_RESPONSE_NONCE` | client | 4.2, 5.3 | `Ehbp-Response-Nonce` absent on a 1xx or 2xx to an encrypted request. |
