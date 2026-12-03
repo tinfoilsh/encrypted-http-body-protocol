@@ -2090,7 +2090,9 @@ mod tests {
     }
 
     async fn serve_key_config(content_type: &'static str) -> String {
-        let identity = ServerIdentity::from_public_key_bytes(&[7u8; 32]).unwrap();
+        use hpke::{kem::Kem as _, Serializable as _};
+        let (_, public_key) = hpke::kem::XWing::gen_keypair();
+        let identity = ServerIdentity::from_public_key_bytes(&public_key.to_bytes()).unwrap();
         let config = identity.marshal_public_config();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2122,7 +2124,7 @@ mod tests {
                 .await
                 .unwrap();
 
-            assert_eq!(client.server_identity().public_key_bytes(), vec![7u8; 32]);
+            assert_eq!(client.server_identity().kem_id(), crate::protocol::KEM_MLKEM768_X25519);
         }
     }
 

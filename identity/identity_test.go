@@ -234,18 +234,18 @@ func TestUnmarshalPublicConfigErrorCases(t *testing.T) {
 }
 
 func TestUnmarshalPublicConfigRejectsUnpinnedSuite(t *testing.T) {
-	id, err := NewIdentityForKEM(hpke.DHKEM(ecdh.X25519()))
+	id, err := NewIdentityForKEM(hpke.MLKEM768X25519())
 	require.NoError(t, err)
 	config, err := id.MarshalConfig()
 	require.NoError(t, err)
-	// layout: id(1) kem(2) pk(32) suites_len(2) kdf(2) aead(2)
+	// layout: id(1) kem(2) pk(1216) suites_len(2) kdf(2) aead(2)
 	cases := map[string]struct {
 		offset int
 		value  byte
 	}{
 		"P-256 KEM":     {2, 0x10},
-		"HKDF-SHA512":   {38, 0x03},
-		"ChaCha20 AEAD": {40, 0x03},
+		"HKDF-SHA512":   {1222, 0x03},
+		"ChaCha20 AEAD": {1224, 0x03},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -257,7 +257,7 @@ func TestUnmarshalPublicConfigRejectsUnpinnedSuite(t *testing.T) {
 	}
 	t.Run("second suite", func(t *testing.T) {
 		data := append([]byte(nil), config...)
-		data[36] = 8 // suites_len: two entries
+		data[1220] = 8 // suites_len: two entries
 		data = append(data, 0x00, 0x01, 0x00, 0x02)
 		_, err := UnmarshalPublicConfig(data)
 		assert.Equal(t, protocol.UnsupportedSuite, protocol.CodeOf(err))
@@ -344,11 +344,11 @@ func TestUnmarshalPublicConfigSelectsPreferredKEM(t *testing.T) {
 		code protocol.Code
 	}{
 		"x25519 first, hybrid second: hybrid wins": {dualCfg, KEMMLKEM768X25519, dual.MarshalPublicKey(), ""},
-		"hybrid only":                     {hybridCfg, KEMMLKEM768X25519, hybridOnly.MarshalPublicKey(), ""},
-		"x25519 only":                     {x25519Cfg, KEMX25519, x25519Only.MarshalPublicKey(), ""},
-		"x25519 then unknown KEM: x25519": {append(append([]byte{}, x25519Cfg...), unknown...), KEMX25519, x25519Only.MarshalPublicKey(), ""},
-		"unknown KEM first":               {append(append([]byte{}, unknown...), x25519Cfg...), 0, nil, protocol.UnsupportedSuite},
-		"hybrid then truncated config":    {append(append([]byte{}, hybridCfg...), x25519Cfg[:10]...), 0, nil, protocol.InvalidKeyConfig},
+		"hybrid only":                          {hybridCfg, KEMMLKEM768X25519, hybridOnly.MarshalPublicKey(), ""},
+		"x25519 only: required hybrid missing": {x25519Cfg, 0, nil, protocol.UnsupportedSuite},
+		"x25519 then unknown KEM":              {append(append([]byte{}, x25519Cfg...), unknown...), 0, nil, protocol.UnsupportedSuite},
+		"unknown KEM first":                    {append(append([]byte{}, unknown...), x25519Cfg...), 0, nil, protocol.UnsupportedSuite},
+		"hybrid then truncated config":         {append(append([]byte{}, hybridCfg...), x25519Cfg[:10]...), 0, nil, protocol.InvalidKeyConfig},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

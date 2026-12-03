@@ -21,10 +21,8 @@ class IdentityTest {
     }
 
     @Test
-    fun unmarshalPublicConfigTakesFirstConfig() {
-        assertEquals(pk07, unmarshalPublicConfig(hex(validConfig)).marshalPublicKeyHex())
-        val two = validConfig + "000020${"08".repeat(32)}000400010002"
-        assertEquals(pk07, unmarshalPublicConfig(hex(two)).marshalPublicKeyHex())
+    fun unmarshalPublicConfigRequiresHybrid() {
+        assertEquals(Code.UnsupportedSuite, assertFailsWith<ProtocolError> { unmarshalPublicConfig(hex(validConfig)) }.code)
     }
 
     @Test
@@ -52,7 +50,7 @@ class IdentityTest {
         val parsed = unmarshalPublicConfig(id.marshalConfig())
         assertContentEquals(id.marshalPublicKey(), parsed.marshalPublicKey())
         assertNull(parsed.privateKey())
-        assertEquals(KemId, parsed.kem()); assertEquals(KdfId, parsed.kdf()); assertEquals(AeadId, parsed.aead())
+        assertEquals(KemIdMlkem768X25519, parsed.kem()); assertEquals(KdfId, parsed.kdf()); assertEquals(AeadId, parsed.aead())
     }
 
     @Test
@@ -66,8 +64,9 @@ class IdentityTest {
             assertEquals(KemIdMlkem768X25519, parsed.kem(), cfg.take(8))
             assertContentEquals(hybrid.marshalPublicKey(), parsed.marshalPublicKey())
         }
-        assertEquals(pk07, unmarshalPublicConfig(hex(validConfig + unknownKem)).marshalPublicKeyHex())
-        assertEquals(Code.UnsupportedSuite, assertFailsWith<ProtocolError> { unmarshalPublicConfig(hex(unknownKem + validConfig)) }.code)
+        for (cfg in listOf(validConfig + unknownKem, unknownKem + validConfig, unknownKem + hybridCfg)) {
+            assertEquals(Code.UnsupportedSuite, assertFailsWith<ProtocolError> { unmarshalPublicConfig(hex(cfg)) }.code, cfg.take(8))
+        }
         assertEquals(Code.UnsupportedSuite, assertFailsWith<ProtocolError> { unmarshalPublicConfig(hex(validConfig + hybridCfg.dropLast(8) + "00030002")) }.code)
         assertEquals(Code.InvalidKeyConfig, assertFailsWith<ProtocolError> { unmarshalPublicConfig(hex(hybridCfg.take(2000))) }.code)
         assertEquals(Code.InvalidKeyConfig, assertFailsWith<ProtocolError> { unmarshalPublicConfig(hex("00647a" + "ff".repeat(1216) + "000400010002")) }.code)

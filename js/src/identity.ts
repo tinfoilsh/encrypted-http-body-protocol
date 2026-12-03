@@ -97,9 +97,9 @@ export class Identity {
   }
 
   /**
-   * Generate a new identity (X25519 by default; pass 0x647a for MLKEM768-X25519)
+   * Generate a new identity (MLKEM768-X25519 by default; pass 0x0020 for X25519)
    */
-  static async generate(kemId: number = HPKE_CONFIG.KEM): Promise<Identity> {
+  static async generate(kemId: number = 0x647a): Promise<Identity> {
     const suite = createSuite(kemId);
     const { publicKey, privateKey } = await suite.GenerateKeyPair(true); // extractable
 
@@ -212,7 +212,7 @@ export class Identity {
    */
   static async unmarshalPublicConfig(data: Uint8Array): Promise<Identity> {
     let offset = 0;
-    let best: { kemId: number; publicKeyBytes: Uint8Array } | undefined;
+    let hybrid: Uint8Array | undefined;
 
     for (;;) {
       // Fixed header: key id (1) || KEM id (2)
@@ -226,12 +226,7 @@ export class Identity {
       // Read KEM ID
       const kemId = (data[offset++] << 8) | data[offset++];
       const kem = KEMS.find((k) => k.id === kemId);
-      if (!kem) {
-        // An unknown KEM's public key length is unknown, so nothing after it
-        // can be read; that is only an error when no earlier config was usable.
-        if (best) break;
-        throw new UnsupportedSuiteError(`unsupported KEM: 0x${kemId.toString(16).padStart(4, '0')}`);
-      }
+      if (!kem) break; // unknown KEM: its Npk is unknown, nothing after it can be read
 
       // Read Public Key || suites length (2)
       if (data.length - offset < kem.npk + 2) {
@@ -266,13 +261,14 @@ export class Identity {
         );
       }
 
-      if (!best || KEMS.indexOf(kem) < KEMS.findIndex((k) => k.id === best!.kemId)) {
-        best = { kemId, publicKeyBytes };
-      }
+      if (!hybrid && kemId === 0x647a) hybrid = publicKeyBytes;
       if (offset >= data.length) break;
     }
 
-    return Identity.fromPublicKeyBytes(best.publicKeyBytes);
+    // X25519 configs are validated above but never selected: a client that
+    // implements the hybrid must not be downgraded by a stripped config (SPEC 3.2).
+    if (!hybrid) throw new UnsupportedSuiteError('no MLKEM768-X25519 key config');
+    return Identity.fromPublicKeyBytes(hybrid);
   }
 
   /**

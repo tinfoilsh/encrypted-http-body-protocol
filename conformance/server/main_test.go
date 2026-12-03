@@ -21,7 +21,7 @@ func TestRequireHybridScenario(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x25519Client, err := identity.UnmarshalPublicConfig(cfg[:41]) // first config only: 1+2+32+2+4 bytes
+	x25519Client, err := identity.FromPublicKeyBytes(cfg[3:35]) // first config's key; clients no longer select X25519 from a config
 	if err != nil {
 		t.Fatal(err)
 	}

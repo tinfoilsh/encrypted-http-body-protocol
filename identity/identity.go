@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"slices"
 
 	"github.com/tinfoilsh/encrypted-http-body-protocol/protocol"
 	"golang.org/x/crypto/cryptobyte"
@@ -253,25 +252,28 @@ func (i *Identity) ConfigHandler(w http.ResponseWriter, r *http.Request) {
 // when no earlier config was usable.
 func UnmarshalPublicConfig(data []byte) (*Identity, error) {
 	s := cryptobyte.String(data)
-	var best *Identity
+	var hybrid *Identity
 	for {
-		id, kemID, err := parseConfig(&s)
+		id, _, err := parseConfig(&s)
 		if err != nil {
 			return nil, err
 		}
-		if id == nil {
-			if best == nil {
-				return nil, protocol.Errorf(protocol.UnsupportedSuite, "unsupported KEM: 0x%04x", kemID)
-			}
-			return best, nil
+		if id == nil { // unknown KEM: its Npk is unknown, nothing after it can be read
+			break
 		}
-		if best == nil || slices.Index(supportedKEMs, id.kem.ID()) < slices.Index(supportedKEMs, best.kem.ID()) {
-			best = id
+		if hybrid == nil && id.kem.ID() == KEMMLKEM768X25519 {
+			hybrid = id
 		}
 		if s.Empty() {
-			return best, nil
+			break
 		}
 	}
+	// X25519 configs are validated above but never selected: a client that
+	// implements the hybrid must not be downgraded by a stripped config (SPEC 3.2).
+	if hybrid == nil {
+		return nil, protocol.Errorf(protocol.UnsupportedSuite, "no MLKEM768-X25519 key config")
+	}
+	return hybrid, nil
 }
 
 // parseConfig reads one key_config. It returns a nil identity and the KEM id

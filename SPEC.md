@@ -40,16 +40,16 @@ Each `key_config` has fields:
 - `public_key`: server KEM public key, `Npk` bytes for that KEM
 - `cipher_suites`: exactly one suite consisting of KDF=HKDF_SHA256 (0x0001) and AEAD=AES_256_GCM (0x0002)
 
-Supported KEMs, in the order a client MUST prefer them:
+Supported KEMs:
 
 | KEM | `kem_id` | `Npk` | `Nenc` | Reference |
 | --- | --- | --- | --- | --- |
 | MLKEM768-X25519 (X-Wing) | 0x647a | 1216 | 1120 | draft-ietf-hpke-pq |
 | DHKEM(X25519, HKDF-SHA256) | 0x0020 | 32 | 32 | RFC 9180 |
 
-Selection: a client parses configs in sequence from the start of the body. It stops at the end of the body, or at a config whose `kem_id` is not in the table, because the length of that config's `public_key` is then unknown; everything from that point on is ignored. Among the parsed configs the client uses the one whose KEM comes first in the table, and the first such config when several share a KEM. A client that knows a KEM's `Npk` but cannot use that KEM on the current platform parses past its configs and does not select them. Discovery is not authenticated by this protocol: an on-path attacker who can edit the body can remove or corrupt the hybrid config and leave a client on X25519. A client that requires MLKEM768-X25519, by policy or because its out-of-band key binding (Section 7.3) commits to a hybrid key, MUST fail with `UNSUPPORTED_SUITE` instead of selecting another KEM. A client that only implements X25519 therefore parses the first config and uses it, which is what every client did before MLKEM768-X25519 was added.
+Selection: a client parses configs in sequence from the start of the body. It stops at the end of the body, or at a config whose `kem_id` is not in the table, because the length of that config's `public_key` is then unknown; everything from that point on is ignored. A client that implements MLKEM768-X25519 MUST select the first MLKEM768-X25519 config and MUST fail with `UNSUPPORTED_SUITE` when none was parsed; it validates X25519 configs but never selects one. Discovery is not authenticated by this protocol, and this rule is what stops an on-path attacker who removes or corrupts the hybrid config from leaving such a client on X25519. A client that knows the hybrid's `Npk` but cannot use it on the current platform parses past its configs and selects the first X25519 config instead. A client that only implements X25519 parses the first config and uses it, which is what every client did before MLKEM768-X25519 was added.
 
-Every parsed config MUST advertise exactly one cipher suite. A client MUST reject the whole key configuration (`UNSUPPORTED_SUITE`) when a parsed config lists more than one cipher suite or a KDF or AEAD other than the ones above, and when no parsed config has a supported `kem_id`. A parsed config that is truncated or whose `public_key` is not a valid key for its KEM is `INVALID_KEY_CONFIG`. For MLKEM768-X25519 a valid key is one whose first 1184 bytes pass the ML-KEM-768 encapsulation key check of FIPS 203 Section 7.2 (every 12-bit coefficient below q = 3329); any 32-byte string is a valid X25519 key for this purpose. Clients MUST perform the ML-KEM check themselves when their library does not. No other suite is negotiated or accepted.
+Every parsed config MUST advertise exactly one cipher suite. A client MUST reject the whole key configuration (`UNSUPPORTED_SUITE`) when a parsed config lists more than one cipher suite or a KDF or AEAD other than the ones above, and when no parsed config has the `kem_id` it requires. A parsed config that is truncated or whose `public_key` is not a valid key for its KEM is `INVALID_KEY_CONFIG`. For MLKEM768-X25519 a valid key is one whose first 1184 bytes pass the ML-KEM-768 encapsulation key check of FIPS 203 Section 7.2 (every 12-bit coefficient below q = 3329); any 32-byte string is a valid X25519 key for this purpose. Clients MUST perform the ML-KEM check themselves when their library does not. No other suite is negotiated or accepted.
 
 ## 4. Protocol Messages
 
@@ -270,7 +270,7 @@ language's own casing (`protocol.UnsupportedSuite`, `Code::UnsupportedSuite`,
 | Code | Side | Condition |
 | --- | --- | --- |
 | `INVALID_KEY_CONFIG` | client | Key config unparseable (truncated, bad public key, no suites) or discovery returned a non-2xx status or wrong media type |
-| `UNSUPPORTED_SUITE` | client | No parsed key config has a supported KEM, or a parsed config has a KDF or AEAD other than those in Section 3.2, or more than one cipher suite |
+| `UNSUPPORTED_SUITE` | client | No parsed key config has the KEM the client requires (MLKEM768-X25519 for a client that implements it), or a parsed config has a KDF or AEAD other than those in Section 3.2, or more than one cipher suite |
 | `INVALID_ENCAPSULATED_KEY` | server | `Ehbp-Encapsulated-Key` not hex, wrong length, or repeated; or absent where the server requires encryption (Section 5.2 pass-through is not a failure) |
 | `HPKE_SETUP_FAILED` | both | HPKE setup, seal, export, or response key derivation failed |
 | `MISSING_RESPONSE_NONCE` | client | `Ehbp-Response-Nonce` absent on a 1xx or 2xx response to an encrypted request |
@@ -369,10 +369,10 @@ EHBP derives each response key from its request’s HPKE context. Within that ex
 ### 7.3 Keys and Suites
 
 - Private keys MUST be protected and never transmitted.
-- Public keys SHOULD be distributed and verified via a trusted channel. Where keys are bound out of band (for example by a remote attestation that commits to the server's EHBP key), the binding MUST cover every advertised `key_config`, a client MUST NOT select a config whose key it cannot verify, and a client whose binding commits to a hybrid key MUST fail rather than fall back to X25519 when that config is missing; otherwise an on-path attacker can substitute a key for the KEM the client prefers or strip the hybrid config.
+- Public keys SHOULD be distributed and verified via a trusted channel. Where keys are bound out of band (for example by a remote attestation that commits to the server's EHBP key), the binding MUST cover every advertised `key_config` and a client MUST NOT select a config whose key it cannot verify; otherwise an on-path attacker can substitute the key the client selects.
 - Key configurations SHOULD be rotated periodically; clients may cache the advertised `key_config` until rotated.
 - The reference implementation supports the KEMs MLKEM768-X25519 and DHKEM(X25519, HKDF-SHA256) with KDF HKDF_SHA256 and AEAD AES_256_GCM; AAD is empty for all seals/opens. MLKEM768-X25519 is a PQ/T hybrid: its shared secret stays as strong as X25519 alone if ML-KEM is broken, and vice versa.
-- Transition to MLKEM768-X25519: while clients that only implement X25519 are still supported, servers advertise the X25519 config first and the MLKEM768-X25519 config second; clients that implement both pick MLKEM768-X25519 (Section 3.2). Once no supported client lacks MLKEM768-X25519, servers drop the X25519 config and clients treat a body with no supported KEM as `UNSUPPORTED_SUITE`.
+- Transition to MLKEM768-X25519: while clients that only implement X25519 are still supported, servers advertise the X25519 config first and the MLKEM768-X25519 config second; clients that implement both select MLKEM768-X25519 and reject a body without it (Section 3.2), so a server MUST advertise MLKEM768-X25519 before such clients are deployed. Once no supported client lacks MLKEM768-X25519, servers drop the X25519 config.
 - EHBP implementations MUST ensure HPKE keys are not reused in other protocols that use the same HPKE context labels and framing semantics.
 - Protocols that reuse EHBP framing MUST use distinct HPKE `info`/export labels to ensure key diversity and avoid cross-protocol key reuse.
 

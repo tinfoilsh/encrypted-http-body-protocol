@@ -98,7 +98,7 @@ class XWing(KEMInterface):
     ) -> tuple[bytes, bytes]:
         # X-Wing defines no AuthEncap and this path takes its own randomness.
         if sks is not None or eks is not None:
-            raise ValueError("X-Wing supports neither authenticated mode nor a supplied ephemeral key")
+            raise ValueError("X-Wing has no authenticated mode and takes no supplied ephemeral key")
         pq, t = pkr.raw
         ss_pq, ct_pq = pq.encapsulate()
         ek = X25519PrivateKey.generate()

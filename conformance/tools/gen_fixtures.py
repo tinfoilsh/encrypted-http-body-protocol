@@ -518,11 +518,11 @@ def main() -> None:
 
     cfg = [
         {
-            "id": "parse-config-valid",
-            "description": "Parse a well-formed single key config.",
+            "id": "parse-config-x25519-only",
+            "description": "A well-formed X25519-only body: a client that implements MLKEM768-X25519 MUST reject it (SPEC 3.2), so a stripped hybrid config cannot downgrade it.",
             "category": "config", "operation": "parse_config",
             "inputs": {"config": config(pubkey=valid_pubkey)},
-            "expect": {"outcome": "ok", "body_hex": valid_pubkey},
+            "expect": {"outcome": "error", "error_code": "UNSUPPORTED_SUITE"},
         },
         {
             "id": "marshal-config",
@@ -530,13 +530,6 @@ def main() -> None:
             "category": "config", "operation": "marshal_config",
             "inputs": {"publicKey": valid_pubkey, "keyId": 0},
             "expect": {"outcome": "ok", "body_hex": config(pubkey=valid_pubkey)},
-        },
-        {
-            "id": "parse-config-multiple-takes-first",
-            "description": "Two X25519 configs concatenated; the first public key wins.",
-            "category": "config", "operation": "parse_config",
-            "inputs": {"config": config(pubkey="07" * 32) + config(pubkey="08" * 32)},
-            "expect": {"outcome": "ok", "body_hex": "07" * 32},
         },
         {
             "id": "parse-config-mlkem768-x25519",
@@ -555,7 +548,7 @@ def main() -> None:
         },
         {
             "id": "parse-config-prefers-mlkem768-x25519",
-            "description": "X25519 config first, MLKEM768-X25519 second: the hybrid is preferred regardless of order (SPEC 3.2).",
+            "description": "X25519 config first, MLKEM768-X25519 second: the hybrid is selected regardless of order (SPEC 3.2).",
             "category": "config", "operation": "parse_config",
             "inputs": {"config": config(pubkey="07" * 32)
                        + config(kem=KEM_MLKEM768_X25519, pubkey=MLKEM768_X25519_PUBKEY)},
@@ -571,10 +564,10 @@ def main() -> None:
         },
         {
             "id": "parse-config-x25519-then-unknown-kem",
-            "description": "A supported config followed by an unknown KEM: parsing stops there and the X25519 config is used (SPEC 3.2).",
+            "description": "An X25519 config followed by an unknown KEM: parsing stops there, no hybrid was parsed, so the body is rejected (SPEC 3.2).",
             "category": "config", "operation": "parse_config",
             "inputs": {"config": config(pubkey="07" * 32) + config(kem="0010", pubkey=P256_GENERATOR)},
-            "expect": {"outcome": "ok", "body_hex": "07" * 32},
+            "expect": {"outcome": "error", "error_code": "UNSUPPORTED_SUITE"},
         },
         {
             "id": "parse-config-unknown-kem-then-x25519",

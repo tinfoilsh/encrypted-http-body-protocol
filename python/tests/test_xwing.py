@@ -48,17 +48,18 @@ def test_prefers_hybrid_regardless_of_order():
         identity = ServerIdentity.unmarshal_public_config(data)
         assert identity.public_key_bytes() == HYBRID_PK
         assert identity.marshal_public_config() == h
-    enc_x = ServerIdentity.unmarshal_public_config(x).encrypt_request_body(b"x").encapsulated_key
+    enc_x = ServerIdentity(bytes([7]) * 32).encrypt_request_body(b"x").encapsulated_key
     enc_h = ServerIdentity.unmarshal_public_config(h).encrypt_request_body(b"x").encapsulated_key
     assert (len(enc_x), len(enc_h)) == (32, ENC_SIZE)
 
 
-def test_unknown_kem_stops_parsing():
+def test_hybrid_is_required():
     x = _config(KEM_X25519_HKDF_SHA256, bytes([7]) * 32)
+    h = _config(KEM_MLKEM768_X25519, HYBRID_PK)
     unknown = _config(0x0010, bytes(65))
-    assert ServerIdentity.unmarshal_public_config(x + unknown).public_key_bytes() == bytes([7]) * 32
-    with pytest.raises(UnsupportedSuiteError):
-        ServerIdentity.unmarshal_public_config(unknown + x)
+    for data in (x, x + unknown, unknown + x, unknown + h):
+        with pytest.raises(UnsupportedSuiteError):
+            ServerIdentity.unmarshal_public_config(data)
 
 
 def test_broken_second_config_rejects_all():
@@ -84,6 +85,7 @@ def test_derive_key_pair_matches_go_reference():
     fixtures = json.loads(
         (Path(__file__).resolve().parents[2] / "test-vectors/conformance/config.json").read_text()
     )
-    expected = next(f for f in fixtures if f["id"] == "parse-config-mlkem768-x25519")["expect"]["body_hex"]
+    fixture = next(f for f in fixtures if f["id"] == "parse-config-mlkem768-x25519")
+    expected = fixture["expect"]["body_hex"]
     ikm = hashlib.sha256(b"ehbp conformance mlkem768-x25519 key").digest()
     assert XWing().derive_key_pair(ikm).public_key.to_public_bytes().hex() == expected

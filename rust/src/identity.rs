@@ -35,13 +35,6 @@ const SUPPORTED_KEMS: [(u16, usize); 2] = [
     (KEM_X25519_HKDF_SHA256, REQUEST_ENC_LENGTH),
 ];
 
-fn kem_preference(kem_id: u16) -> usize {
-    SUPPORTED_KEMS
-        .iter()
-        .position(|(id, _)| *id == kem_id)
-        .unwrap_or(usize::MAX)
-}
-
 #[derive(Clone, Debug)]
 pub struct ServerIdentity {
     key_id: u8,
@@ -100,29 +93,29 @@ impl ServerIdentity {
     /// a config whose KEM is unknown, since its public key length is unknown.
     pub fn unmarshal_public_config(data: &[u8]) -> Result<Self> {
         let mut offset = 0usize;
-        let mut best: Option<Self> = None;
+        let mut hybrid: Option<Self> = None;
         loop {
             match Self::parse_config(data, &mut offset)? {
                 Ok(identity) => {
-                    if best.as_ref().is_none_or(|b| {
-                        kem_preference(identity.kem_id()) < kem_preference(b.kem_id())
-                    }) {
-                        best = Some(identity);
+                    if hybrid.is_none() && identity.kem_id() == KEM_MLKEM768_X25519 {
+                        hybrid = Some(identity);
                     }
                 }
-                Err(kem_id) => {
-                    return best.ok_or_else(|| {
-                        Error::Coded(
-                            Code::UnsupportedSuite,
-                            format!("unsupported KEM: 0x{kem_id:04x}"),
-                        )
-                    })
-                }
+                // Unknown KEM: its Npk is unknown, nothing after it can be read.
+                Err(_) => break,
             }
             if offset >= data.len() {
-                return Ok(best.expect("at least one config parsed"));
+                break;
             }
         }
+        // X25519 configs are validated above but never selected: a client that
+        // implements the hybrid must not be downgraded by a stripped config (SPEC 3.2).
+        hybrid.ok_or_else(|| {
+            Error::Coded(
+                Code::UnsupportedSuite,
+                "no MLKEM768-X25519 key config".into(),
+            )
+        })
     }
 
     /// Reads one key_config at `offset`; `Ok(Err(kem_id))` means the KEM is not supported.
