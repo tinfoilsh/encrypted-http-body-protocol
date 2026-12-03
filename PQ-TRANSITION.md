@@ -60,9 +60,10 @@ key_config(X25519) || key_config(MLKEM768-X25519)
   whose `Npk` they do not know appears, then pick by **client** preference:
   0x647a over 0x0020. Server order cannot express preference because old
   clients force X25519 first.
-- `UNSUPPORTED_SUITE` only when no parsed config is usable. A config with
-  more than one cipher suite, or an unknown KDF/AEAD, is still rejected
-  as today (that rule is per config, not per list).
+- `UNSUPPORTED_SUITE` when no parsed config has a supported KEM. Any parsed
+  config with more than one cipher suite or an unknown KDF/AEAD rejects the
+  whole key configuration, as SPEC 3.2 says: a server has no business
+  advertising a broken config.
 
 Server-side dispatch: the request carries no key id, so the server picks
 the private key by `enc` length (32 or 1120). The two lengths are

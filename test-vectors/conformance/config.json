@@ -130,6 +130,22 @@
     }
   },
   {
+    "id": "parse-config-unknown-kem-then-x25519",
+    "description": "An unknown KEM first, then a valid X25519 config: parsing stops at the unknown KEM, so nothing is usable (SPEC 3.2). Catches parsers that skip unknown KEMs instead of stopping.",
+    "category": "config",
+    "operation": "parse_config",
+    "inputs": {
+      "config": "000010046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f50004000100020000200707070707070707070707070707070707070707070707070707070707070707000400010002"
+    },
+    "expect": {
+      "outcome": "error",
+      "error_code": "UNSUPPORTED_SUITE"
+    },
+    "allowed_skips": {
+      "swift": "swift-client-has-no-public-key-accessor-or-config-marshal"
+    }
+  },
+  {
     "id": "parse-config-second-config-bad-kdf",
     "description": "A valid X25519 config followed by a hybrid config with HKDF-SHA512: a broken config anywhere rejects the whole key configuration (SPEC 3.2).",
     "category": "config",

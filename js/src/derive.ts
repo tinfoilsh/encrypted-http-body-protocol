@@ -52,7 +52,7 @@ export interface ResponseKeyMaterial {
  *   nonceBase = Expand(prk, "nonce", 12)
  *
  * @param exportedSecret - 32 bytes exported from HPKE context
- * @param requestEnc - 32 bytes encapsulated key from request
+ * @param requestEnc - encapsulated key from request: 32 bytes (X25519) or 1120 bytes (MLKEM768-X25519)
  * @param responseNonce - 32 bytes random nonce from response
  * @returns Key material for response encryption/decryption
  */

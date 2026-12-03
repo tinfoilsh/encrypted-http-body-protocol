@@ -21,7 +21,9 @@ func BenchmarkRequestSetup(b *testing.B) {
 		}
 		b.Run(name+"/encrypt", func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
+				b.StopTimer()
 				req := httptest.NewRequest("POST", "/", strings.NewReader("hello"))
+				b.StartTimer()
 				if _, err := client.EncryptRequestWithContext(req); err != nil {
 					b.Fatal(err)
 				}
@@ -29,7 +31,9 @@ func BenchmarkRequestSetup(b *testing.B) {
 		})
 		b.Run(name+"/encrypt+decrypt", func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
+				b.StopTimer()
 				req := httptest.NewRequest("POST", "/", strings.NewReader("hello"))
+				b.StartTimer()
 				if _, err := client.EncryptRequestWithContext(req); err != nil {
 					b.Fatal(err)
 				}

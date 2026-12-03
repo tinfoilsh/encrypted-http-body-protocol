@@ -71,3 +71,19 @@ def test_broken_second_config_rejects_all():
     with pytest.raises(InvalidKeyConfigError):
         bad = _config(KEM_MLKEM768_X25519, b"\xff" * PUBLIC_KEY_SIZE)
         ServerIdentity.unmarshal_public_config(bad)
+
+
+def test_derive_key_pair_matches_go_reference():
+    """The conformance hybrid key was derived in Go from this IKM (gen_fixtures.py)."""
+    import hashlib
+    import json
+    from pathlib import Path
+
+    from ehbp.xwing import XWing
+
+    fixtures = json.loads(
+        (Path(__file__).resolve().parents[2] / "test-vectors/conformance/config.json").read_text()
+    )
+    expected = next(f for f in fixtures if f["id"] == "parse-config-mlkem768-x25519")["expect"]["body_hex"]
+    ikm = hashlib.sha256(b"ehbp conformance mlkem768-x25519 key").digest()
+    assert XWing().derive_key_pair(ikm).public_key.to_public_bytes().hex() == expected

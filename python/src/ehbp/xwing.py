@@ -80,9 +80,14 @@ class XWing(KEMInterface):
         return XWingPrivateKey(key)
 
     def derive_key_pair(self, ikm: bytes) -> KEMKeyPair:
-        # shortcut: not the draft's DeriveKeyPair, test key generation only; replace
-        # if a server ever derives its identity from IKM in Python.
-        sk = XWingPrivateKey(hashlib.shake_256(ikm).digest(32))
+        # draft-ietf-hpke-pq DeriveKeyPair with the SHAKE256 one-stage KDF:
+        # seed = LabeledDerive(ikm, "DeriveKeyPair", "", 32); matches Go crypto/hpke.
+        h = hashlib.shake_256()
+        h.update(ikm)
+        h.update(b"HPKE-v1" + b"KEM" + KEM_MLKEM768_X25519.to_bytes(2, "big"))
+        h.update(len(b"DeriveKeyPair").to_bytes(2, "big") + b"DeriveKeyPair")
+        h.update((32).to_bytes(2, "big"))
+        sk = XWingPrivateKey(h.digest(32))
         return KEMKeyPair(sk, sk.public_key)
 
     def encap(
@@ -91,6 +96,9 @@ class XWing(KEMInterface):
         sks: Optional[KEMKeyInterface] = None,
         eks: Optional[KEMKeyPair] = None,
     ) -> tuple[bytes, bytes]:
+        # X-Wing defines no AuthEncap and this path takes its own randomness.
+        if sks is not None or eks is not None:
+            raise ValueError("X-Wing supports neither authenticated mode nor a supplied ephemeral key")
         pq, t = pkr.raw
         ss_pq, ct_pq = pq.encapsulate()
         ek = X25519PrivateKey.generate()
@@ -101,6 +109,8 @@ class XWing(KEMInterface):
     def decap(
         self, enc: bytes, skr: KEMKeyInterface, pks: Optional[KEMKeyInterface] = None
     ) -> bytes:
+        if pks is not None:
+            raise ValueError("X-Wing supports no authenticated mode")
         if len(enc) != ENC_SIZE:
             raise ValueError(f"encapsulated key must be {ENC_SIZE} bytes, got {len(enc)}")
         pq, t = skr.raw

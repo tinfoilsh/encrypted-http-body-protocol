@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/tinfoilsh/encrypted-http-body-protocol/identity"
+	"github.com/tinfoilsh/encrypted-http-body-protocol/protocol"
 )
 
 // The require_hybrid scenario answers 200 only to an MLKEM768-X25519
@@ -44,6 +45,11 @@ func TestRequireHybridScenario(t *testing.T) {
 		h(rec, req)
 		if rec.Code != tc.want {
 			t.Errorf("%s: status %d, want %d", name, rec.Code, tc.want)
+		}
+		// Both answers come from the scenario, sealed to the request; a
+		// decryption failure would be a plaintext 400 without a nonce.
+		if rec.Header().Get(protocol.ResponseNonceHeader) == "" {
+			t.Errorf("%s: response is not encrypted", name)
 		}
 	}
 }

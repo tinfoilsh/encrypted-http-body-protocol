@@ -112,6 +112,9 @@ func NewIdentity() (*Identity, error) {
 // NewIdentityForKEM generates a key pair for one KEM with the HKDF-SHA256 /
 // AES-256-GCM suite.
 func NewIdentityForKEM(kem hpke.KEM) (*Identity, error) {
+	if _, _, ok := kemSizes(kem.ID()); !ok {
+		return nil, protocol.Errorf(protocol.UnsupportedSuite, "unsupported KEM: 0x%04x", kem.ID())
+	}
 	kdf := hpke.HKDFSHA256()
 	aead := hpke.AES256GCM()
 

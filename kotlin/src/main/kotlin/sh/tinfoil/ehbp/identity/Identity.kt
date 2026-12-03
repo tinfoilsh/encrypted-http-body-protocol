@@ -109,6 +109,7 @@ class Identity internal constructor(
 
 /** NewIdentity generates a new key pair for one of the supported KEMs. */
 fun newIdentity(kemId: Int = KemId): Identity {
+    require(kemId in kemSizes) { "unsupported KEM: 0x%04x".format(kemId) }
     val kp = newHpke(kemId).generatePrivateKey()
     return Identity(kemId, kp.public, kp)
 }

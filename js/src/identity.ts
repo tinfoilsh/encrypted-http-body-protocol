@@ -56,11 +56,10 @@ export interface SessionRecoveryToken {
  * available in every supported runtime, and it runs once per request.
  */
 function createSuite(kemId: number): CipherSuite {
-  return new CipherSuite(
-    kemId === 0x647a ? KEM_MLKEM768_X25519 : KEM_DHKEM_X25519_HKDF_SHA256,
-    KDF_HKDF_SHA256,
-    AEAD_AES_256_GCM
-  );
+  const kem =
+    kemId === 0x647a ? KEM_MLKEM768_X25519 : kemId === HPKE_CONFIG.KEM ? KEM_DHKEM_X25519_HKDF_SHA256 : undefined;
+  if (!kem) throw new UnsupportedSuiteError(`unsupported KEM: 0x${kemId.toString(16).padStart(4, '0')}`);
+  return new CipherSuite(kem, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
 }
 
 /** KEM id for a raw public key, by its length (SPEC 3.2); undefined if no KEM matches. */
@@ -112,11 +111,15 @@ export class Identity {
    */
   static async fromJSON(json: string): Promise<Identity> {
     const data = JSON.parse(json);
-    const kemId = kemIdForPublicKey(new Uint8Array(data.publicKey)) ?? HPKE_CONFIG.KEM;
+    const publicKeyBytes = new Uint8Array(data.publicKey);
+    const kemId = kemIdForPublicKey(publicKeyBytes) ?? HPKE_CONFIG.KEM;
     const suite = createSuite(kemId);
+    if (kemId === 0x647a && !validMlkemKey(publicKeyBytes)) {
+      throw new InvalidKeyConfigError('invalid public key: ML-KEM coefficient out of range');
+    }
 
     // Deserialize keys using the suite
-    const publicKey = await suite.DeserializePublicKey(new Uint8Array(data.publicKey));
+    const publicKey = await suite.DeserializePublicKey(publicKeyBytes);
     const privateKey = await suite.DeserializePrivateKey(new Uint8Array(data.privateKey), true);
 
     return new Identity(suite, publicKey, privateKey, kemId);

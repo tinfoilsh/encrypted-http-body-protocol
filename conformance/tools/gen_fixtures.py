@@ -577,6 +577,13 @@ def main() -> None:
             "expect": {"outcome": "ok", "body_hex": "07" * 32},
         },
         {
+            "id": "parse-config-unknown-kem-then-x25519",
+            "description": "An unknown KEM first, then a valid X25519 config: parsing stops at the unknown KEM, so nothing is usable (SPEC 3.2). Catches parsers that skip unknown KEMs instead of stopping.",
+            "category": "config", "operation": "parse_config",
+            "inputs": {"config": config(kem="0010", pubkey=P256_GENERATOR) + config(pubkey="07" * 32)},
+            "expect": {"outcome": "error", "error_code": "UNSUPPORTED_SUITE"},
+        },
+        {
             "id": "parse-config-second-config-bad-kdf",
             "description": "A valid X25519 config followed by a hybrid config with HKDF-SHA512: a broken config anywhere rejects the whole key configuration (SPEC 3.2).",
             "category": "config", "operation": "parse_config",
