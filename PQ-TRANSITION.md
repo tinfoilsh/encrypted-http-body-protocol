@@ -1,8 +1,9 @@
 # Transition to a hybrid post-quantum KEM
 
-Status: 2026-12-03. Steps 1 and 2 are implemented in this tree (spec, Go
-server and oracle, fixtures, all six clients); the six-runner harness is
-green with every runner on 0x647a. Steps 3 and 4 are not started.
+Status: 2026-12-03. Step 1 is implemented in this tree (spec, Go server
+and oracle, fixtures, all six clients, hybrid required); the six-runner
+harness is green with every runner on 0x647a. Steps 2 to 4 are not started;
+step 2 lives outside this repo.
 
 ## 1. Choice: MLKEM768-X25519 (X-Wing), KEM ID 0x647a
 
