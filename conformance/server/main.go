@@ -40,6 +40,19 @@ type observation struct {
 	TrailingBytes    int    `json:"trailing_bytes"`
 	Proto            string `json:"proto"`
 	UserAgent        string `json:"user_agent"`
+	// KEMID is inferred from the encapsulated key length (SPEC 5.2); it shows
+	// which advertised KEM each runner picked.
+	KEMID string `json:"kem_id"`
+}
+
+func kemIDForEnc(encHex string) string {
+	switch len(encHex) / 2 {
+	case 32:
+		return "0x0020"
+	case 1120:
+		return "0x647a"
+	}
+	return fmt.Sprintf("unknown(%d bytes)", len(encHex)/2)
 }
 
 var (
@@ -214,6 +227,7 @@ func scenario(id *identity.Identity) http.HandlerFunc {
 				TrailingBytes:    trailing,
 				Proto:            r.Proto,
 				UserAgent:        r.UserAgent(),
+				KEMID:            kemIDForEnc(r.Header.Get(protocol.EncapsulatedKeyHeader)),
 			}
 			if m := r.Header.Get("X-Conformance-Marker"); m != "" {
 				obsMu.Lock()
@@ -267,6 +281,19 @@ func scenario(id *identity.Identity) http.HandlerFunc {
 
 		switch name {
 		case "echo":
+			writeEncrypted(w, nonce, framed, http.StatusOK)
+		case "require_hybrid":
+			// Asserts that the client selected MLKEM768-X25519: the enc length
+			// identifies the KEM (SPEC 5.2). An X25519 client gets an encrypted 400.
+			if len(respCtx.RequestEnc) != 1120 {
+				nonce, framed, err = sealResponse(id, respCtx, []byte("MLKEM768-X25519 required"))
+				if err != nil {
+					http.Error(w, "response setup failed", http.StatusInternalServerError)
+					return
+				}
+				writeEncrypted(w, nonce, framed, http.StatusBadRequest)
+				return
+			}
 			writeEncrypted(w, nonce, framed, http.StatusOK)
 		case "hold":
 			// The whole request has been read; keep the response pending long
