@@ -4,6 +4,7 @@
 Package.resolved
 *identity.json
 EHBP.xcframework/
+EHBPCore.xcframework/
 conformance/.bin/
 conformance/adapters/rust/target/
 conformance/adapters/js-browser/node_modules/
