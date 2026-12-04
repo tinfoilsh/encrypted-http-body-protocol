@@ -21,10 +21,8 @@ class IdentityTest {
     }
 
     @Test
-    fun unmarshalPublicConfigTakesFirstConfig() {
-        assertEquals(pk07, unmarshalPublicConfig(hex(validConfig)).marshalPublicKeyHex())
-        val two = validConfig + "000020${"08".repeat(32)}000400010002"
-        assertEquals(pk07, unmarshalPublicConfig(hex(two)).marshalPublicKeyHex())
+    fun unmarshalPublicConfigRequiresHybrid() {
+        assertEquals(Code.UnsupportedSuite, assertFailsWith<ProtocolError> { unmarshalPublicConfig(hex(validConfig)) }.code)
     }
 
     @Test
@@ -52,7 +50,27 @@ class IdentityTest {
         val parsed = unmarshalPublicConfig(id.marshalConfig())
         assertContentEquals(id.marshalPublicKey(), parsed.marshalPublicKey())
         assertNull(parsed.privateKey())
-        assertEquals(KemId, parsed.kem()); assertEquals(KdfId, parsed.kdf()); assertEquals(AeadId, parsed.aead())
+        assertEquals(KemIdMlkem768X25519, parsed.kem()); assertEquals(KdfId, parsed.kdf()); assertEquals(AeadId, parsed.aead())
+    }
+
+    @Test
+    fun selectsMostPreferredKem() {
+        val hybrid = newIdentity(KemIdMlkem768X25519)
+        assertEquals(1216, hybrid.marshalPublicKey().size)
+        val hybridCfg = hybrid.marshalConfig().toHex()
+        val unknownKem = "000010" + "04" + "ab".repeat(64) + "000400010002"
+        for (cfg in listOf(hybridCfg, validConfig + hybridCfg, hybridCfg + validConfig)) {
+            val parsed = unmarshalPublicConfig(hex(cfg))
+            assertEquals(KemIdMlkem768X25519, parsed.kem(), cfg.take(8))
+            assertContentEquals(hybrid.marshalPublicKey(), parsed.marshalPublicKey())
+        }
+        for (cfg in listOf(validConfig + unknownKem, unknownKem + validConfig, unknownKem + hybridCfg)) {
+            assertEquals(Code.UnsupportedSuite, assertFailsWith<ProtocolError> { unmarshalPublicConfig(hex(cfg)) }.code, cfg.take(8))
+        }
+        assertEquals(Code.UnsupportedSuite, assertFailsWith<ProtocolError> { unmarshalPublicConfig(hex(validConfig + hybridCfg.dropLast(8) + "00030002")) }.code)
+        assertEquals(Code.InvalidKeyConfig, assertFailsWith<ProtocolError> { unmarshalPublicConfig(hex(hybridCfg.take(2000))) }.code)
+        assertEquals(Code.InvalidKeyConfig, assertFailsWith<ProtocolError> { unmarshalPublicConfig(hex("00647a" + "ff".repeat(1216) + "000400010002")) }.code)
+        assertEquals(hybridCfg, fromPublicKeyBytes(hybrid.marshalPublicKey()).marshalConfig().toHex())
     }
 
     @Test

@@ -19,6 +19,7 @@ import okio.blackholeSink
 import okio.buffer
 import okio.source
 import sh.tinfoil.ehbp.EhbpTestServer
+import sh.tinfoil.ehbp.identity.KemIdMlkem768X25519
 import sh.tinfoil.ehbp.identity.KeyConfigError
 import sh.tinfoil.ehbp.identity.isKeyConfigError
 import sh.tinfoil.ehbp.identity.newIdentity
@@ -48,6 +49,14 @@ class ClientTest {
     private fun echoServer() = EhbpTestServer(newIdentity()) { _, body -> 200 to body }
     private fun post(url: String, body: String) = Request.Builder().url(url).post(body.toByteArray().toRequestBody()).build()
     private fun port(srv: EhbpTestServer) = srv.url.substringAfterLast(':')
+
+    @Test
+    fun hybridKemRoundTrip() = EhbpTestServer(newIdentity(KemIdMlkem768X25519)) { ex, body ->
+        assertEquals(2 * 1120, ex.requestHeaders.getFirst(EncapsulatedKeyHeader).length); 200 to body
+    }.use { srv ->
+        val resp = newTransport(srv.url).roundTrip(post("${srv.url}/echo", "hello"))
+        assertEquals("hello", resp.body!!.string())
+    }
 
     @Test
     fun secureRoundTripAndTokenLifecycle() = echoServer().use { srv ->
@@ -439,12 +448,14 @@ class ClientTest {
     }
 
     @Test
-    fun discoveryReadsOnlyTheFirstKeyConfig() {
+    fun discoveryBoundsTrailingData() {
         val cfg = newIdentity().marshalConfig()
+        // Endless zeros after the config: an unknown KEM id stops parsing, and
+        // the 64 KiB cap stops reading.
         val stream = object : InputStream() {
             private var pos = 0
             override fun read(): Int {
-                if (pos >= cfg.size + 8) throw IOException("unbounded trailing data was read")
+                if (pos >= 64 * 1024 + 8) throw IOException("unbounded trailing data was read")
                 return if (pos < cfg.size) cfg[pos++].toInt() and 0xff else { pos++; 0 }
             }
         }

@@ -12,6 +12,7 @@ of truth the harness consumes; this script is the reproducible authoring aid.
 """
 
 import hashlib
+import hmac
 import json
 from pathlib import Path
 
@@ -20,6 +21,50 @@ VECTORS = ROOT / "test-vectors"
 OUT = VECTORS / "conformance"
 
 KEM_X25519 = "0020"
+KEM_MLKEM768_X25519 = "647a"
+# A valid MLKEM768-X25519 public key (1216 bytes), produced once with Go:
+#   hpke.MLKEM768X25519().DeriveKeyPair(sha256("ehbp conformance mlkem768-x25519 key"))
+MLKEM768_X25519_PUBKEY = (
+    "ee946ac088988e96964a42c474f330613b77b900983990555c4c4b8bd2056f82"
+    "7df3e54dcdf0b8ffc3ce66840ba6594c70058dd906065a825b02468757d6b375"
+    "75231cb13598360e38a37943bccd4ef5482a34cf48eb6c69caa7c48146eac557"
+    "8141438ceaa83b5695e39611bb7c3c8599b273c98216ea069fb5623d3316a4f9"
+    "9e2f786da74312e3fc8822367bcc63c9e865304cc3164eb86d844175626bbc44"
+    "ea3231b96152b3a0f65bb3a7a7a4eda36273a87a55dabec1d51806147b4b58bf"
+    "1c8cac559b19cf263098f1cda1c829a8ab83dd602fd95b3716fa41264abdd149"
+    "0314620241987e93bb8936015b27e9a075f4289eda3216b82e9612722ba58a2e"
+    "9982f7c0c02ea371a8328a0ec1bcdbcac1dbac2868c1550c88cd79a324ffd79f"
+    "acf7af6ff06685862a36d39027639f4d6b2a4e1c762ac97a97663ffcf37aaaf1"
+    "8b2d433808e1c1b5b27bd7c47e1a007c59e4cdff2021bad31f45978278a55f4c"
+    "b50b8417559e441df02811421ca3fb4bbd87344d3243395d02161c5584d93ccc"
+    "9865b37ea2620b92a3adc3672f5494f5147b87a397f7f32338639cb7b01ee4a7"
+    "671a0c6cf4578a17ca00857c546a2ccae4fb657a6913e8ab86f67480c7291b02"
+    "1154b3b8ab2ec3972cb69841d75a4e63459b998beb996211669691b1b2589c48"
+    "d50a69e4602df7e218aa32c3fbb741721706e85067ee582bcff16a837cc14c0a"
+    "4985275258ea3f8a81a2e1437fda126908ab99fa283ee1405cd4056a16bb39c9"
+    "2024f65a39893ab00282a2627ac9271243a7db848f4c179ad870c784c3c78879"
+    "e114cfa2b959015c6c92c5ad29abc00a3301f47c5871bab7d34585a8f8b09c63"
+    "7d2f9aca80d25107d9adfbbcb5bd51a4cf27c4abb2b8d2277b22dc22daa59a1f"
+    "a2b2622865bd2bbdc0f8881dba1319651ae7a597deb59240f30d57f16703ac7e"
+    "c6e26df124c2c572686df7987f0357668c741d2796b0995575f05057caaf00a1"
+    "0bf8ea884e6c89a8aa78e4c996d1f1855fd08715c497de05c1b8f4c0baa600d1"
+    "d92dd71402a70577f1c846be0a51da149d429c8e406c48d2d17f7cb476fe2687"
+    "22648e8cc088f05c066f98936dac03b9e24e058b37cc464f1e00b05d239596d1"
+    "5d4eac158942335e95c69c3478252994c4726b312b498f7b670f140d55962a82"
+    "310843a62f5a135b0a910feb35a82b42865eb0c88e6085a2687665a51ef065bd"
+    "75357135b7aed0010b71861a4b17b96815be5519b0806bb103dc9cb4554350fb"
+    "ac796a2c70f38857763b458446229c384bc1441ecb9ce9e626e857417c54325c"
+    "6a6804fb74242b8a86d964ebd484316973e2f12eb49c34ccc6c11394271dacb8"
+    "6be09e269c59766a7c1d229100a455d00103e01745f8699a626143f8b1363b89"
+    "0f1aacc215f6b3caa529f40bce03eb5c9eb70d7b9253f1a34d285073bd3628a7"
+    "e6758a762838746933587a76845ea5ea249dc1cf8de3496858acd2fc4063f9b8"
+    "48f56aa8289e32a2bd57bcb538ea2e2163183c3c4704c9b770070b4805b24e36"
+    "40c4da2d410a4e1d5624211b4b2fc2ab8d675621982c39d61085644f2b0b183d"
+    "962fe4e57391120854e749b2d34eb563a9e58409ff7cb6fff11eae824acf0034"
+    "ab9d709eedbf19b88f3f8a951a0d07b618210fd69882ea1bab0b01590eb58aca"
+    "3beb7e1588847b5134ef122de9bdb94d7d20b6a7bbfaa6330c7f71e7fe593e67")
+# A 1120-byte encapsulated key for derivation vectors; any bytes work there.
+MLKEM768_X25519_ENC = bytes((i * 7 + 3) & 0xFF for i in range(1120)).hex()
 P256_GENERATOR = ("04"
     "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
     "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
@@ -40,6 +85,15 @@ def config(key_id="00", kem=KEM_X25519, pubkey=None, suites_len=None,
     if suites_len is None:
         suites_len = f"{len(body) // 2:04x}"
     return key_id + kem + pubkey + suites_len + body
+
+
+def hkdf_response_keys(exported_secret: str, request_enc: str, response_nonce: str) -> str:
+    """SPEC 4.4.1: HKDF-SHA256 with salt = enc || nonce; returns key || nonce_base hex."""
+    salt = bytes.fromhex(request_enc) + bytes.fromhex(response_nonce)
+    prk = hmac.new(salt, bytes.fromhex(exported_secret), hashlib.sha256).digest()
+    key = hmac.new(prk, b"key" + b"\x01", hashlib.sha256).digest()[:32]
+    nonce = hmac.new(prk, b"nonce" + b"\x01", hashlib.sha256).digest()[:12]
+    return (key + nonce).hex()
 
 
 def large_body_digest(size_bytes: int, seed: int) -> str:
@@ -121,6 +175,27 @@ def main() -> None:
                        "responseNonce": derive["responseNonce"]},
             "expect": {"outcome": "ok",
                        "body_hex": derive["derivedKey"] + derive["derivedNonceBase"]},
+        },
+        {
+            "id": "derive-keys-mlkem768-x25519-enc",
+            "description": "Derive response key material with a 1120-byte MLKEM768-X25519 enc (SPEC 3.2, 4.4.1).",
+            "category": "crypto", "operation": "derive_keys",
+            "inputs": {"exportedSecret": derive["exportedSecret"],
+                       "requestEnc": MLKEM768_X25519_ENC,
+                       "responseNonce": derive["responseNonce"]},
+            "expect": {"outcome": "ok",
+                       "body_hex": hkdf_response_keys(derive["exportedSecret"],
+                                                        MLKEM768_X25519_ENC,
+                                                        derive["responseNonce"])},
+        },
+        {
+            "id": "derive-keys-bad-enc-length",
+            "description": "Request enc is 64 bytes: neither KEM's Nenc.",
+            "category": "crypto", "operation": "derive_keys",
+            "inputs": {"exportedSecret": derive["exportedSecret"],
+                       "requestEnc": "00" * 64,
+                       "responseNonce": derive["responseNonce"]},
+            "expect": {"outcome": "error", "error_code": "INVALID_INPUT"},
         },
         {
             "id": "derive-keys-bad-secret-length",
@@ -363,6 +438,15 @@ def main() -> None:
                        "body_hex": token["exportedSecret"] + token["requestEnc"]},
         },
         {
+            "id": "token-roundtrip-mlkem768-x25519",
+            "description": "A token whose requestEnc is a 1120-byte MLKEM768-X25519 enc round-trips (SPEC 6.1).",
+            "category": "crypto", "operation": "token_roundtrip",
+            "inputs": {"json": json.dumps({"exportedSecret": token["exportedSecret"],
+                                           "requestEnc": MLKEM768_X25519_ENC})},
+            "expect": {"outcome": "ok",
+                       "body_hex": token["exportedSecret"] + MLKEM768_X25519_ENC},
+        },
+        {
             "id": "token-bad-hex",
             "description": "Token field contains non-hex characters.",
             "category": "crypto", "operation": "token_roundtrip",
@@ -387,7 +471,7 @@ def main() -> None:
         },
         {
             "id": "token-request-enc-wrong-length",
-            "description": "requestEnc decodes to 31 bytes, not 32.",
+            "description": "requestEnc decodes to 31 bytes: neither KEM's Nenc.",
             "category": "crypto", "operation": "token_roundtrip",
             "inputs": {"json": json.dumps({"exportedSecret": token["exportedSecret"],
                                            "requestEnc": "00" * 31})},
@@ -434,11 +518,11 @@ def main() -> None:
 
     cfg = [
         {
-            "id": "parse-config-valid",
-            "description": "Parse a well-formed single key config.",
+            "id": "parse-config-x25519-only",
+            "description": "A well-formed X25519-only body: a client that implements MLKEM768-X25519 MUST reject it (SPEC 3.2), so a stripped hybrid config cannot downgrade it.",
             "category": "config", "operation": "parse_config",
             "inputs": {"config": config(pubkey=valid_pubkey)},
-            "expect": {"outcome": "ok", "body_hex": valid_pubkey},
+            "expect": {"outcome": "error", "error_code": "UNSUPPORTED_SUITE"},
         },
         {
             "id": "marshal-config",
@@ -448,11 +532,71 @@ def main() -> None:
             "expect": {"outcome": "ok", "body_hex": config(pubkey=valid_pubkey)},
         },
         {
-            "id": "parse-config-multiple-takes-first",
-            "description": "Two configs concatenated; the first public key wins.",
+            "id": "parse-config-mlkem768-x25519",
+            "description": "A single MLKEM768-X25519 config (SPEC 3.2).",
             "category": "config", "operation": "parse_config",
-            "inputs": {"config": config(pubkey="07" * 32) + config(pubkey="08" * 32)},
-            "expect": {"outcome": "ok", "body_hex": "07" * 32},
+            "inputs": {"config": config(kem=KEM_MLKEM768_X25519, pubkey=MLKEM768_X25519_PUBKEY)},
+            "expect": {"outcome": "ok", "body_hex": MLKEM768_X25519_PUBKEY},
+        },
+        {
+            "id": "marshal-config-mlkem768-x25519",
+            "description": "Marshal a config for a 1216-byte MLKEM768-X25519 public key.",
+            "category": "config", "operation": "marshal_config",
+            "inputs": {"publicKey": MLKEM768_X25519_PUBKEY, "keyId": 0},
+            "expect": {"outcome": "ok",
+                       "body_hex": config(kem=KEM_MLKEM768_X25519, pubkey=MLKEM768_X25519_PUBKEY)},
+        },
+        {
+            "id": "parse-config-prefers-mlkem768-x25519",
+            "description": "X25519 config first, MLKEM768-X25519 second: the hybrid is selected regardless of order (SPEC 3.2).",
+            "category": "config", "operation": "parse_config",
+            "inputs": {"config": config(pubkey="07" * 32)
+                       + config(kem=KEM_MLKEM768_X25519, pubkey=MLKEM768_X25519_PUBKEY)},
+            "expect": {"outcome": "ok", "body_hex": MLKEM768_X25519_PUBKEY},
+        },
+        {
+            "id": "parse-config-mlkem768-x25519-then-x25519",
+            "description": "MLKEM768-X25519 config first, X25519 second: the hybrid wins.",
+            "category": "config", "operation": "parse_config",
+            "inputs": {"config": config(kem=KEM_MLKEM768_X25519, pubkey=MLKEM768_X25519_PUBKEY)
+                       + config(pubkey="07" * 32)},
+            "expect": {"outcome": "ok", "body_hex": MLKEM768_X25519_PUBKEY},
+        },
+        {
+            "id": "parse-config-x25519-then-unknown-kem",
+            "description": "An X25519 config followed by an unknown KEM: parsing stops there, no hybrid was parsed, so the body is rejected (SPEC 3.2).",
+            "category": "config", "operation": "parse_config",
+            "inputs": {"config": config(pubkey="07" * 32) + config(kem="0010", pubkey=P256_GENERATOR)},
+            "expect": {"outcome": "error", "error_code": "UNSUPPORTED_SUITE"},
+        },
+        {
+            "id": "parse-config-unknown-kem-then-x25519",
+            "description": "An unknown KEM first, then a valid X25519 config: parsing stops at the unknown KEM, so nothing is usable (SPEC 3.2). Catches parsers that skip unknown KEMs instead of stopping.",
+            "category": "config", "operation": "parse_config",
+            "inputs": {"config": config(kem="0010", pubkey=P256_GENERATOR) + config(pubkey="07" * 32)},
+            "expect": {"outcome": "error", "error_code": "UNSUPPORTED_SUITE"},
+        },
+        {
+            "id": "parse-config-second-config-bad-kdf",
+            "description": "A valid X25519 config followed by a hybrid config with HKDF-SHA512: a broken config anywhere rejects the whole key configuration (SPEC 3.2).",
+            "category": "config", "operation": "parse_config",
+            "inputs": {"config": config(pubkey="07" * 32)
+                       + config(kem=KEM_MLKEM768_X25519, pubkey=MLKEM768_X25519_PUBKEY, kdf="0003")},
+            "expect": {"outcome": "error", "error_code": "UNSUPPORTED_SUITE"},
+        },
+        {
+            "id": "parse-config-mlkem768-x25519-truncated-pubkey",
+            "description": "MLKEM768-X25519 public key cut to 1000 bytes.",
+            "category": "config", "operation": "parse_config",
+            "inputs": {"config": "00" + KEM_MLKEM768_X25519 + MLKEM768_X25519_PUBKEY[:2000]},
+            "expect": {"outcome": "error", "error_code": "INVALID_KEY_CONFIG"},
+        },
+        {
+            "id": "parse-config-mlkem768-x25519-invalid-pubkey",
+            "description": "1216 bytes of 0xff are not a valid ML-KEM-768 encapsulation key (coefficients must be below q, FIPS 203).",
+            "category": "config", "operation": "parse_config",
+            "inputs": {"config": config(kem=KEM_MLKEM768_X25519, pubkey="ff" * 1216)},
+            "expect": {"outcome": "error", "error_code": "INVALID_KEY_CONFIG"},
         },
         {
             "id": "parse-config-truncated-pubkey",
@@ -572,6 +716,10 @@ def main() -> None:
             {"outcome": "ok", "status": 200, "body_hex": b"hello".hex(),
              "response_headers_absent": ["content-length", "transfer-encoding"]},
             "Encrypted round trip; framing headers stripped from the decrypted response."),
+        e2e("e2e-hybrid-kem-used", "require_hybrid",
+            {"outcome": "ok", "status": 200, "body_hex": b"hello".hex()},
+            "The client MUST select MLKEM768-X25519 when the server advertises it after X25519 (SPEC 3.2): the oracle answers 400 to a 32-byte enc. Swift is excluded because the hybrid is only available from macOS/iOS 26 and the runner OS varies.",
+            runners=["go", "python", "js", "rust", "kotlin", "js-chromium", "js-firefox"]),
         e2e("e2e-echo-large", "echo",
             {"outcome": "ok", "status": 200, "body_hex": (b"a" * 20000).hex()},
             "20 KB round trip; exercises multi-frame request encryption end to end.",

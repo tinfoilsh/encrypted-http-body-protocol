@@ -41,7 +41,7 @@ func TestSessionRecoveryTokenFields(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Len(t, token.ExportedSecret, ExportLength, "ExportedSecret must be 32 bytes")
-	assert.Len(t, token.RequestEnc, 32, "RequestEnc must be 32 bytes")
+	assert.Len(t, token.RequestEnc, 1120, "RequestEnc must be the MLKEM768-X25519 Nenc")
 }
 
 func TestSessionRecoveryTokenMatchesDirectExport(t *testing.T) {

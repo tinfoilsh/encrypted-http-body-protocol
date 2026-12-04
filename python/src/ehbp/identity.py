@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 from pyhpke import AEADId, CipherSuite, KDFId, KEMId
+from pyhpke.aead import AEAD
+from pyhpke.kdf import KDF
 
 from .derive import frame_chunk
 from .errors import HPKESetupFailedError, InvalidKeyConfigError, UnsupportedSuiteError
@@ -18,19 +20,33 @@ from .protocol import (
     EXPORT_LENGTH,
     HPKE_REQUEST_INFO,
     KDF_HKDF_SHA256,
-    KEM_X25519_HKDF_SHA256,
+    KEM_MLKEM768_X25519,
+    KEM_SIZES,
     KEY_ID,
-    REQUEST_ENC_LENGTH,
 )
 from .session import SessionRecoveryToken
+from .xwing import XWing
 
 _CIPHER_SUITE_ENTRY_SIZE = 4
 _MAX_KEY_ID = 0xFF
 
 
-def _new_suite() -> CipherSuite:
+def _new_suite(kem_id: int) -> CipherSuite:
+    if kem_id == KEM_MLKEM768_X25519:
+        # CipherSuite rebuilds the KDF with the real suite_id at key-schedule time.
+        return CipherSuite(XWing(), KDF(KDFId.HKDF_SHA256, b""), AEAD(AEADId.AES256_GCM))
     return CipherSuite.new(
         KEMId.DHKEM_X25519_HKDF_SHA256, KDFId.HKDF_SHA256, AEADId.AES256_GCM
+    )
+
+
+def _kem_for_public_key(public_key: bytes) -> int:
+    for kem_id, (npk, _) in KEM_SIZES.items():
+        if len(public_key) == npk:
+            return kem_id
+    raise InvalidKeyConfigError(
+        f"public key must be {' or '.join(str(n) for n, _ in KEM_SIZES.values())} bytes, "
+        f"got {len(public_key)}"
     )
 
 
@@ -142,15 +158,12 @@ class ServerIdentity:
     """
 
     def __init__(self, public_key: bytes, key_id: int = KEY_ID) -> None:
-        if len(public_key) != REQUEST_ENC_LENGTH:
-            raise InvalidKeyConfigError(
-                f"public key must be {REQUEST_ENC_LENGTH} bytes, got {len(public_key)}"
-            )
-        self._suite = _new_suite()
+        self._kem_id = _kem_for_public_key(public_key)
+        self._suite = _new_suite(self._kem_id)
         try:
             self._public_key = self._suite.kem.deserialize_public_key(bytes(public_key))
         except Exception as err:  # noqa: BLE001 - pyhpke raises library-specific errors
-            raise InvalidKeyConfigError(f"invalid X25519 public key: {err}") from err
+            raise InvalidKeyConfigError(f"invalid public key: {err}") from err
         self._public_key_bytes = bytes(public_key)
         if not 0 <= key_id <= _MAX_KEY_ID:
             raise InvalidKeyConfigError(f"key id must be between 0 and {_MAX_KEY_ID}, got {key_id}")
@@ -170,16 +183,40 @@ class ServerIdentity:
 
     @classmethod
     def unmarshal_public_config(cls, data: bytes) -> ServerIdentity:
-        if len(data) < 1:
+        """Select the MLKEM768-X25519 config among concatenated configs (SPEC 3.2).
+
+        Every config up to the end or the first unknown KEM is validated, but
+        X25519 configs are never selected: a client that implements the hybrid
+        must not be downgraded by a stripped config.
+        """
+        hybrid: Optional[ServerIdentity] = None
+        offset = 0
+        while True:
+            parsed, offset_or_kem = cls._parse_config(data, offset)
+            if parsed is None:  # unknown KEM: its Npk is unknown, nothing after it can be read
+                break
+            offset = offset_or_kem
+            if hybrid is None and parsed._kem_id == KEM_MLKEM768_X25519:
+                hybrid = parsed
+            if offset >= len(data):
+                break
+        if hybrid is None:
+            raise UnsupportedSuiteError("no MLKEM768-X25519 key config")
+        return hybrid
+
+    @classmethod
+    def _parse_config(cls, data: bytes, offset: int) -> tuple[Optional[ServerIdentity], int]:
+        """Parse one config at ``offset``; ``(None, kem_id)`` when its KEM is unsupported."""
+        if len(data) - offset < 1:
             raise InvalidKeyConfigError("missing key id")
-        key_id = data[0]
-        offset = 1
+        key_id = data[offset]
+        offset += 1
 
         kem_id, offset = _read_u16(data, offset, "KEM id")
-        if kem_id != KEM_X25519_HKDF_SHA256:
-            raise UnsupportedSuiteError(f"unsupported KEM: 0x{kem_id:04x}")
+        if kem_id not in KEM_SIZES:
+            return None, kem_id
 
-        public_key_end = offset + REQUEST_ENC_LENGTH
+        public_key_end = offset + KEM_SIZES[kem_id][0]
         if public_key_end > len(data):
             raise InvalidKeyConfigError("truncated public key")
         public_key = data[offset:public_key_end]
@@ -204,12 +241,12 @@ class ServerIdentity:
                 f"unsupported cipher suite: KDF=0x{kdf_id:04x}, AEAD=0x{aead_id:04x}"
             )
 
-        return cls(public_key, key_id)
+        return cls(public_key, key_id), offset
 
     def marshal_public_config(self) -> bytes:
         out = bytearray()
         out.append(self._key_id)
-        out += struct.pack(">H", KEM_X25519_HKDF_SHA256)
+        out += struct.pack(">H", self._kem_id)
         out += self._public_key_bytes
         out += struct.pack(">H", _CIPHER_SUITE_ENTRY_SIZE)
         out += struct.pack(">H", KDF_HKDF_SHA256)
