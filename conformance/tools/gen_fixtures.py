@@ -606,6 +606,14 @@ def main() -> None:
             "expect": {"outcome": "error", "error_code": "INVALID_KEY_CONFIG"},
         },
         {
+            "id": "parse-config-mlkem768-x25519-then-invalid-pubkey",
+            "description": "A valid MLKEM768-X25519 config followed by a second hybrid config whose key is 1216 bytes of 0xff: an invalid key in any parsed config rejects the whole key configuration (SPEC 3.2). Catches parsers that validate only the selected key.",
+            "category": "config", "operation": "parse_config",
+            "inputs": {"config": config(kem=KEM_MLKEM768_X25519, pubkey=MLKEM768_X25519_PUBKEY)
+                       + config(kem=KEM_MLKEM768_X25519, pubkey="ff" * 1216)},
+            "expect": {"outcome": "error", "error_code": "INVALID_KEY_CONFIG"},
+        },
+        {
             "id": "parse-config-truncated-pubkey",
             "description": "Public key cut to 16 bytes.",
             "category": "config", "operation": "parse_config",

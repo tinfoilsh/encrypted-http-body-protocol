@@ -266,6 +266,11 @@ export class Identity {
         );
       }
 
+      // Every parsed key is validated, not only the selected one (SPEC 3.2).
+      if (kemId === 0x647a && !validMlkemKey(publicKeyBytes)) {
+        throw new InvalidKeyConfigError('invalid public key: ML-KEM coefficient out of range');
+      }
+
       if (!best || KEMS.indexOf(kem) < KEMS.findIndex((k) => k.id === best!.kemId)) {
         best = { kemId, publicKeyBytes };
       }
