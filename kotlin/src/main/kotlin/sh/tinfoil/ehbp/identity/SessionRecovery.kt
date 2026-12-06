@@ -38,8 +38,9 @@ class SessionRecoveryToken(val exportedSecret: ByteArray, val requestEnc: ByteAr
                 throw ProtocolError(Code.InvalidToken, "invalid token", e)
             } as? JsonObject ?: throw ProtocolError(Code.InvalidToken, "invalid token: not a JSON object")
 
-            // Missing fields and null decode to empty, as Go's json does; SPEC 6.1.1
-            // fixes both fields at 32 bytes, so they are rejected by the length check.
+            // Missing fields and null decode to empty, as Go's json does; SPEC 6.1
+            // fixes exportedSecret at 32 bytes and requestEnc at a supported KEM's
+            // Nenc, so they are rejected by the length checks.
             fun field(name: String): ByteArray {
                 val el: JsonElement? = obj[name]
                 val hex = when {
@@ -54,8 +55,8 @@ class SessionRecoveryToken(val exportedSecret: ByteArray, val requestEnc: ByteAr
             if (exportedSecret.size != ExportLength) {
                 throw ProtocolError(Code.InvalidToken, "exportedSecret must be $ExportLength bytes, got ${exportedSecret.size}")
             }
-            if (requestEnc.size != RequestEncLength) {
-                throw ProtocolError(Code.InvalidToken, "requestEnc must be $RequestEncLength bytes, got ${requestEnc.size}")
+            if (!validRequestEncLength(requestEnc.size)) {
+                throw ProtocolError(Code.InvalidToken, "requestEnc must be the Nenc of a supported KEM, got ${requestEnc.size}")
             }
             return SessionRecoveryToken(exportedSecret, requestEnc)
         }

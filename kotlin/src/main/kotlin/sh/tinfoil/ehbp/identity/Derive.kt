@@ -21,7 +21,7 @@ const val ResponseNonceLabel = "nonce"
 const val ExportLabel = "ehbp response"
 /** ExportLength is the length of the exported secret: Nk = 32 for AES-256-GCM. */
 const val ExportLength = 32
-/** RequestEncLength is the X25519 encapsulated key size. */
+/** RequestEncLength is the DHKEM(X25519) encapsulated key size; MLKEM768-X25519 uses 1120 (SPEC 3.2). */
 const val RequestEncLength = 32
 /** ResponseNonceLength is max(Nn, Nk) = 32 for AES-256-GCM. */
 const val ResponseNonceLength = 32
@@ -55,8 +55,8 @@ fun deriveResponseKeys(exportedSecret: ByteArray, requestEnc: ByteArray, respons
     if (exportedSecret.size != ExportLength) {
         throw ProtocolError(Code.InvalidInput, "exported secret must be $ExportLength bytes, got ${exportedSecret.size}")
     }
-    if (requestEnc.size != RequestEncLength) {
-        throw ProtocolError(Code.InvalidInput, "request enc must be $RequestEncLength bytes, got ${requestEnc.size}")
+    if (!validRequestEncLength(requestEnc.size)) {
+        throw ProtocolError(Code.InvalidInput, "request enc must be the Nenc of a supported KEM, got ${requestEnc.size}")
     }
     if (responseNonce.size != ResponseNonceLength) {
         throw ProtocolError(Code.InvalidInput, "response nonce must be $ResponseNonceLength bytes, got ${responseNonce.size}")

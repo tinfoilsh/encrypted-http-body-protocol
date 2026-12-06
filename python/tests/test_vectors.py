@@ -71,12 +71,9 @@ def _build_config(public_key: bytes) -> bytes:
     return bytes(config)
 
 
-def test_parse_and_marshal_public_config():
-    public_key = bytes([7]) * 32
-    config = _build_config(public_key)
-    identity = ServerIdentity.unmarshal_public_config(config)
-    assert identity.public_key_bytes() == public_key
-    assert identity.marshal_public_config() == config
+def test_x25519_only_config_is_rejected():
+    with pytest.raises(UnsupportedSuiteError):
+        ServerIdentity.unmarshal_public_config(_build_config(bytes([7]) * 32))
 
 
 def test_rejects_config_with_more_than_one_suite():
@@ -87,9 +84,3 @@ def test_rejects_config_with_more_than_one_suite():
         ServerIdentity.unmarshal_public_config(bytes(config))
 
 
-def test_parses_first_config_and_ignores_additional():
-    first = bytes([7]) * 32
-    second = bytes([8]) * 32
-    config = _build_config(first) + _build_config(second)
-    identity = ServerIdentity.unmarshal_public_config(config)
-    assert identity.public_key_bytes() == first

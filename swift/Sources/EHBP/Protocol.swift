@@ -29,6 +29,9 @@ public enum HPKEConfig {
     /// KEM: X25519 HKDF SHA256 (0x0020)
     public static let kem: UInt16 = 0x0020
 
+    /// KEM: MLKEM768-X25519 (0x647a), preferred where the OS provides it (SPEC 3.2)
+    public static let kemMLKEM768X25519: UInt16 = 0x647a
+
     /// KDF: HKDF SHA256 (0x0001)
     public static let kdf: UInt16 = 0x0001
 
@@ -58,6 +61,17 @@ public enum EHBPConstants {
 
     /// X25519 encapsulated key length
     public static let requestEncLength = 32
+
+    /// MLKEM768-X25519 encapsulated key length (SPEC 3.2)
+    public static let requestEncLengthMLKEM768X25519 = 1120
+
+    /// MLKEM768-X25519 public key length (SPEC 3.2)
+    public static let publicKeyLengthMLKEM768X25519 = 1216
+
+    /// Whether `count` is the Nenc of a supported KEM (SPEC 3.2)
+    public static func isRequestEncLength(_ count: Int) -> Bool {
+        count == requestEncLength || count == requestEncLengthMLKEM768X25519
+    }
 
     /// Length of a framed response chunk's big-endian length prefix
     public static let responseLengthPrefixBytes = 4

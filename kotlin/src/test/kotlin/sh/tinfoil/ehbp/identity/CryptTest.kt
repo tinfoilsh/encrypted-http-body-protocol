@@ -30,13 +30,13 @@ import kotlin.test.assertTrue
 
 class CryptTest {
     private val server = newIdentity()
-    private fun recipient(enc: ByteArray) = newHpke().setupBaseR(enc, server.privateKey(), HPKERequestInfo.toByteArray())
+    private fun recipient(enc: ByteArray) = newHpke(server.kem()).setupBaseR(enc, server.privateKey(), HPKERequestInfo.toByteArray())
     private fun drain(body: RequestBody): ByteArray = Buffer().also { body.writeTo(it) }.readByteArray()
 
     @Test
     fun streamingEncryptionFramesAt8KiB() {
         val plaintext = ByteArray(20_000) { (it % 251).toByte() }
-        val sender = newHpke().setupBaseS(server.publicKey(), HPKERequestInfo.toByteArray())
+        val sender = newHpke(server.kem()).setupBaseS(server.publicKey(), HPKERequestInfo.toByteArray())
         val out = ByteArrayOutputStream()
         StreamingEncryptWriter(out, sender).write(plaintext) // one large write is split into 8 KiB frames
         val framed = out.toByteArray()
@@ -48,7 +48,7 @@ class CryptTest {
 
     @Test
     fun streamingWriterEdgeCases() {
-        val sender = newHpke().setupBaseS(server.publicKey(), HPKERequestInfo.toByteArray())
+        val sender = newHpke(server.kem()).setupBaseS(server.publicKey(), HPKERequestInfo.toByteArray())
         val out = ByteArrayOutputStream()
         val w = StreamingEncryptWriter(out, sender)
         // As in Go, the frame follows the producer's write size: one-byte writes

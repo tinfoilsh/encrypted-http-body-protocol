@@ -23,7 +23,10 @@ const (
 	// ExportLength is the length of the exported secret.
 	// Nk (AEAD key size) = 32 bytes for AES-256-GCM.
 	ExportLength = 32
-	// RequestEncLength is the X25519 encapsulated key size.
+	// RequestEncLength is the DHKEM(X25519) encapsulated key size.
+	//
+	// Deprecated: the encapsulated key length depends on the KEM (32 for
+	// X25519, 1120 for MLKEM768-X25519, SPEC 3.2); do not validate with it.
 	RequestEncLength = 32
 	// ResponseNonceLength is the length of the random response nonce.
 	// max(Nn, Nk) = max(12, 32) = 32 for AES-256-GCM.
@@ -42,7 +45,7 @@ type ResponseKeyMaterial struct {
 
 // DeriveResponseKeys derives the response encryption key and nonce base from:
 // - exportedSecret: The secret exported from the HPKE context (32 bytes)
-// - requestEnc: The encapsulated key from the request (32 bytes for X25519)
+// - requestEnc: The encapsulated key from the request (Nenc of its KEM, SPEC 3.2)
 // - responseNonce: The random nonce for this response (32 bytes, matching OHTTP's max(Nn, Nk))
 //
 // The derivation follows OHTTP (RFC 9458) exactly:
@@ -55,8 +58,8 @@ func DeriveResponseKeys(exportedSecret, requestEnc, responseNonce []byte) (*Resp
 	if len(exportedSecret) != ExportLength {
 		return nil, protocol.Errorf(protocol.InvalidInput, "exported secret must be %d bytes, got %d", ExportLength, len(exportedSecret))
 	}
-	if len(requestEnc) != 32 { // X25519 enc is 32 bytes
-		return nil, protocol.Errorf(protocol.InvalidInput, "request enc must be 32 bytes, got %d", len(requestEnc))
+	if !validRequestEncLength(len(requestEnc)) {
+		return nil, protocol.Errorf(protocol.InvalidInput, "request enc must be the Nenc of a supported KEM, got %d", len(requestEnc))
 	}
 	if len(responseNonce) != ResponseNonceLength {
 		return nil, protocol.Errorf(protocol.InvalidInput, "response nonce must be %d bytes, got %d", ResponseNonceLength, len(responseNonce))

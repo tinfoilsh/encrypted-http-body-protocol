@@ -16,7 +16,7 @@ from .errors import InvalidResponseNonceError, InvalidTokenError
 from .protocol import (
     EXPORT_LENGTH,
     MAX_RESPONSE_CHUNK_LENGTH,
-    REQUEST_ENC_LENGTH,
+    REQUEST_ENC_LENGTHS,
     RESPONSE_NONCE_LENGTH,
 )
 
@@ -32,9 +32,9 @@ class SessionRecoveryToken:
             raise InvalidTokenError(
                 f"exported secret must be {EXPORT_LENGTH} bytes, got {len(exported_secret)}"
             )
-        if len(request_enc) != REQUEST_ENC_LENGTH:
+        if len(request_enc) not in REQUEST_ENC_LENGTHS:
             raise InvalidTokenError(
-                f"request enc must be {REQUEST_ENC_LENGTH} bytes, got {len(request_enc)}"
+                f"request enc must be the Nenc of a supported KEM, got {len(request_enc)}"
             )
         self._exported_secret = bytes(exported_secret)
         self._request_enc = bytes(request_enc)

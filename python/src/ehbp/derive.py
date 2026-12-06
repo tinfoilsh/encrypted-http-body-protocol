@@ -38,7 +38,7 @@ from .protocol import (
     MAX_CHUNK_LENGTH,
     MAX_RESPONSE_CHUNK_LENGTH,
     MAX_SEQUENCE,
-    REQUEST_ENC_LENGTH,
+    REQUEST_ENC_LENGTHS,
     RESPONSE_KEY_LABEL,
     RESPONSE_NONCE_LABEL,
     RESPONSE_NONCE_LENGTH,
@@ -73,9 +73,9 @@ def derive_response_keys(
         raise InvalidInputError(
             f"exported secret must be {EXPORT_LENGTH} bytes, got {len(exported_secret)}"
         )
-    if len(request_enc) != REQUEST_ENC_LENGTH:
+    if len(request_enc) not in REQUEST_ENC_LENGTHS:
         raise InvalidInputError(
-            f"request enc must be {REQUEST_ENC_LENGTH} bytes, got {len(request_enc)}"
+            f"request enc must be the Nenc of a supported KEM, got {len(request_enc)}"
         )
     if len(response_nonce) != RESPONSE_NONCE_LENGTH:
         raise InvalidInputError(

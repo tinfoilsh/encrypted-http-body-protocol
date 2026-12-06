@@ -10,7 +10,7 @@ use zeroize::Zeroize;
 
 use crate::{
     protocol::{
-        AES256_KEY_LENGTH, AES_GCM_NONCE_LENGTH, EXPORT_LENGTH, REQUEST_ENC_LENGTH,
+        is_request_enc_length, AES256_KEY_LENGTH, AES_GCM_NONCE_LENGTH, EXPORT_LENGTH,
         RESPONSE_KEY_LABEL, RESPONSE_NONCE_LABEL, RESPONSE_NONCE_LENGTH,
     },
     Code, Error, Result,
@@ -54,11 +54,11 @@ pub fn derive_response_keys(
             ),
         ));
     }
-    if request_enc.len() != REQUEST_ENC_LENGTH {
+    if !is_request_enc_length(request_enc.len()) {
         return Err(Error::Coded(
             Code::InvalidInput,
             format!(
-                "request enc must be {REQUEST_ENC_LENGTH} bytes, got {}",
+                "request enc must be the Nenc of a supported KEM, got {}",
                 request_enc.len()
             ),
         ));

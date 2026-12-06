@@ -9,7 +9,7 @@ description = "Python client for the encrypted HTTP body protocol"
 license = "MIT"
 requires-python = ">=3.9"
 dependencies = [
-    "cryptography>=42",
+    "cryptography>=48",
     "httpx>=0.27",
     "pyhpke>=0.6",
 ]

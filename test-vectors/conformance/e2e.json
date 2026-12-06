@@ -22,6 +22,33 @@
     }
   },
   {
+    "id": "e2e-hybrid-kem-used",
+    "description": "The client MUST select MLKEM768-X25519 when the server advertises it after X25519 (SPEC 3.2): the oracle answers 400 to a 32-byte enc. Swift is excluded because the hybrid is only available from macOS/iOS 26 and the runner OS varies.",
+    "category": "e2e",
+    "operation": "request",
+    "server_scenario": "require_hybrid",
+    "request": {
+      "method": "POST",
+      "path": "/s/require_hybrid",
+      "body_hex": "68656c6c6f",
+      "headers": {}
+    },
+    "expect": {
+      "outcome": "ok",
+      "status": 200,
+      "body_hex": "68656c6c6f"
+    },
+    "runners": [
+      "go",
+      "python",
+      "js",
+      "rust",
+      "kotlin",
+      "js-chromium",
+      "js-firefox"
+    ]
+  },
+  {
     "id": "e2e-echo-large",
     "description": "20 KB round trip; exercises multi-frame request encryption end to end.",
     "category": "e2e",
