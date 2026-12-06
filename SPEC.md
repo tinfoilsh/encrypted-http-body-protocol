@@ -29,7 +29,7 @@ Servers MUST expose their HPKE configuration at `/.well-known/hpke-keys` with:
 - Content-Type: `application/ohttp-keys`
 - Body: one or more `key_config` structures as defined in RFC 9458 Section 3, concatenated with no per-config length prefix. (The two-byte length that RFC 9458 Section 3.1 puts before each config is not used; EHBP has always served a bare `key_config`, and deployed clients parse it that way.)
 
-Because a client can only find the next config after parsing the previous one, and parsing needs the KEM to know the public key length, a server MUST place the config with the most widely supported KEM first (Section 7.3). Clients select a config as described in Section 3.2. Clients SHOULD bound the discovery body they read; 64 KiB holds any set of configs from Section 3.2, and a larger body MAY be rejected as `INVALID_KEY_CONFIG`.
+Because a client can only find the next config after parsing the previous one, and parsing needs the KEM to know the public key length, a server MUST place the config with the most widely supported KEM first (Section 7.3). Clients select a config as described in Section 3.2. A server MUST NOT advertise more than one config per KEM, so a body holds at most one config per row of the table in Section 3.2 (under 2 KiB today). Clients SHOULD bound the discovery body they read; 64 KiB leaves room for KEMs added later, and a larger body MAY be rejected as `INVALID_KEY_CONFIG`.
 
 ### 3.2 Key Config
 
@@ -169,7 +169,7 @@ This derivation ensures:
 
   - The middleware checks for `Ehbp-Encapsulated-Key`. The server accepts both encrypted and plaintext requests.
   - If `Ehbp-Encapsulated-Key` is present, establish an HPKE opener using the server's private key (Section 4.4.1) and decrypt the body as a chunked stream (Section 4.3). The server retains the HPKE receiver context for response encryption. The server MAY hand each chunk's plaintext to the application as soon as it authenticates; it MUST NOT buffer the whole body merely to authenticate it first, so that bodies larger than memory can be processed.
-  - A server that advertises several `key_config`s holds one private key per config and selects the key whose KEM has `Nenc` equal to the decoded length of `Ehbp-Encapsulated-Key`. The supported KEMs have distinct `Nenc` values (Section 3.2), so this selection is unambiguous, and the KEM is also bound into the HPKE key schedule, so a key that does not match fails to decapsulate.
+  - A server that advertises several `key_config`s holds one private key per config and selects the key whose KEM has `Nenc` equal to the decoded length of `Ehbp-Encapsulated-Key`. The supported KEMs have distinct `Nenc` values (Section 3.2) and a server advertises at most one config per KEM (Section 3.1), so this selection is unambiguous, and the KEM is also bound into the HPKE key schedule, so a key that does not match fails to decapsulate.
   - If `Ehbp-Encapsulated-Key` is malformed or decapsulation fails, the server MUST reject the request before any application processing with the status in Section 5.4.2.
   - If a chunk fails to authenticate or the framing is invalid after application processing has begun, the server MUST stop delivering plaintext to the application at that chunk, and the exchange MUST NOT complete successfully: if the response has not started, the server responds with the status in Section 5.4.2; if it has, the server MUST abort the response so the client observes a transport-level failure rather than a complete message (on HTTP/1.1, close the connection without the terminating chunk; on HTTP/2 and HTTP/3, reset the stream).
   - Error status mapping: as defined in Section 5.4.2.
@@ -282,7 +282,7 @@ language's own casing (`protocol.UnsupportedSuite`, `Code::UnsupportedSuite`,
 | `CHUNK_TOO_LARGE` | both | Frame length prefix exceeds the receiver's maximum; rejected before allocation |
 | `AEAD_DECRYPT_FAILED` | both | AEAD authentication failed for a frame |
 | `SEQUENCE_OVERFLOW` | both | Frame sequence number exhausted |
-| `INVALID_TOKEN` | client | Session recovery token JSON malformed, missing a field, or a field not 32 bytes |
+| `INVALID_TOKEN` | client | Session recovery token JSON malformed, missing a field, `exported_secret` not 32 bytes, or `request_enc` not the `Nenc` of a supported KEM (Section 6.1) |
 | `INVALID_INPUT` | client | Caller misuse: reserved header set, cross-origin URL, credentials in URL, malformed primitive input |
 
 ## 6. Session Recovery Tokens (Optional)
@@ -369,7 +369,7 @@ EHBP derives each response key from its request’s HPKE context. Within that ex
 ### 7.3 Keys and Suites
 
 - Private keys MUST be protected and never transmitted.
-- Public keys SHOULD be distributed and verified via a trusted channel. Where keys are bound out of band (for example by a remote attestation that commits to the server's EHBP key), the binding MUST cover every advertised `key_config`, a client MUST NOT select a config whose key it cannot verify, and a client whose binding commits to a hybrid key MUST fail rather than fall back to X25519 when that config is missing; otherwise an on-path attacker can substitute a key for the KEM the client prefers or strip the hybrid config.
+- Public keys SHOULD be distributed and verified via a trusted channel. Where keys are bound out of band (for example by a remote attestation that commits to the server's EHBP key), the binding MUST cover every advertised `key_config`, a client MUST NOT select a config whose key it cannot verify, and a client whose binding commits to a hybrid key MUST fail rather than fall back to X25519 when that config is missing; otherwise an on-path attacker can substitute a key for the KEM the client prefers or strip the hybrid config. A client configured directly with a public key from such a channel uses the KEM that key's length implies (Section 3.2) and does not consult discovery; the selection rule of Section 3.2 governs discovery, not a key the caller already trusts.
 - Key configurations SHOULD be rotated periodically; clients may cache the advertised `key_config` until rotated.
 - The reference implementation supports the KEMs MLKEM768-X25519 and DHKEM(X25519, HKDF-SHA256) with KDF HKDF_SHA256 and AEAD AES_256_GCM; AAD is empty for all seals/opens. MLKEM768-X25519 is a PQ/T hybrid: its shared secret stays as strong as X25519 alone if ML-KEM is broken, and vice versa.
 - Transition to MLKEM768-X25519: while clients that only implement X25519 are still supported, servers advertise the X25519 config first and the MLKEM768-X25519 config second; clients that implement both pick MLKEM768-X25519 (Section 3.2). Once no supported client lacks MLKEM768-X25519, servers drop the X25519 config and clients treat a body with no supported KEM as `UNSUPPORTED_SUITE`.

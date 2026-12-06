@@ -20,8 +20,10 @@ library below calls "X-Wing".
 KDF (HKDF-SHA256, 0x0001) and AEAD (AES-256-GCM, 0x0002) stay. The
 response derivation (SPEC 4.4), framing (4.3), and session recovery token
 (6) are unchanged in form; only the lengths of `public_key` and `enc`
-change. `Ehbp-Encapsulated-Key` grows to 2240 hex characters, inside every
-common per-header limit (8 KiB).
+change. `Ehbp-Encapsulated-Key` grows to 2240 hex characters. Every hop
+between client and server needs a per-header limit above that: nginx
+defaults to 8 KiB, but a proxy capped at 2 KiB rejects hybrid requests, so
+check the deployment before servers advertise the hybrid.
 
 Why not pure ML-KEM-768 (0x0041) or MLKEM768-P256 (0x0050): the hybrid
 keeps today's X25519 security floor if ML-KEM falls, and X25519 is what
@@ -90,14 +92,14 @@ Each SDK pins `32` for `request_enc` in three places (derive, session
 token, encapsulated-key validation) and `0x0020` once in the config
 parser. Every one of those lines changes.
 
-- **Go** (reference + only server): `identity.go` `NewIdentity` takes the
-  KEM; `kemPublicKeySize` gains `0x647a: 1216`; `UnmarshalPublicConfig`
-  loops configs. `derive.go:27`, `crypt.go:412`, `session_recovery.go:57`
-  accept both lengths. Multi-key server: an `Identity` gets an optional
-  legacy X25519 `Identity`; `MarshalConfig` emits legacy first, then
-  itself; `DecryptRequestWithContext` dispatches on `len(enc)`.
-  `IdentityStore` already persists the KEM id, so `Import`/`FromFile`
-  load an X-Wing key without change.
+- **Go** (reference + only server): `identity.go` `NewIdentity` returns a
+  dual-key identity (hybrid primary with an X25519 legacy `Identity`),
+  `NewIdentityForKEM` a single-KEM one; `kemSizes` maps a KEM id to
+  `Npk`/`Nenc`; `UnmarshalPublicConfig` loops configs. `derive.go`,
+  `crypt.go` and `session_recovery.go` accept both `enc` lengths.
+  `MarshalConfig` emits the legacy config first, then its own;
+  `DecryptRequestWithContext` dispatches on `len(enc)`. `IdentityStore`
+  gains `Legacy`, so `Export`/`Import`/`FromFile` persist both keys.
 - **JS**: `identity.ts` `createSuite(kemId)`, parser loop; `derive.ts:29`.
   Browser bundle grows by ML-KEM code that is already installed but
   tree-shaken today; measure.
@@ -107,9 +109,10 @@ parser. Every one of those lines changes.
 - **Rust**: `Cargo.toml` feature `mlkem`; `identity.rs` wraps the two
   `Kem` types in an enum (the sender context is generic over the KEM);
   `derive.rs`, `session.rs`, `protocol.rs` constants.
-- **Swift**: `Identity.swift` stores an enum of the two public key types;
-  `#available(macOS 26, iOS 26, *)` picks X-Wing, else X25519.
-  `HPKEConfig`, `Protocol.swift` constants.
+- **Swift**: `Identity.swift` stores the KEM id and the raw public key
+  bytes and rebuilds the CryptoKit key per request;
+  `#available(macOS 26, iOS 26, tvOS 26, watchOS 26, *)` picks X-Wing,
+  else X25519. `HPKEConfig`, `Protocol.swift` constants.
 - **Kotlin**: `build.gradle.kts` 1.85 to 1.87; `Identity.kt` KEM table,
   `RequestEncLength` usages (also used for the public key length at
   `Identity.kt:106`, which must become per-KEM).

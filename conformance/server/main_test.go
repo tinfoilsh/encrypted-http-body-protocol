@@ -1,13 +1,13 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/tinfoilsh/encrypted-http-body-protocol/identity"
-	"github.com/tinfoilsh/encrypted-http-body-protocol/protocol"
 )
 
 // The require_hybrid scenario answers 200 only to an MLKEM768-X25519
@@ -33,12 +33,14 @@ func TestRequireHybridScenario(t *testing.T) {
 	for name, tc := range map[string]struct {
 		client *identity.Identity
 		want   int
+		body   string
 	}{
-		"x25519": {x25519Client, http.StatusBadRequest},
-		"hybrid": {hybridClient, http.StatusOK},
+		"x25519": {x25519Client, http.StatusBadRequest, "MLKEM768-X25519 required"},
+		"hybrid": {hybridClient, http.StatusOK, "hello"},
 	} {
 		req := httptest.NewRequest("POST", "/s/require_hybrid", strings.NewReader("hello"))
-		if _, err := tc.client.EncryptRequestWithContext(req); err != nil {
+		ctx, err := tc.client.EncryptRequestWithContext(req)
+		if err != nil {
 			t.Fatal(err)
 		}
 		rec := httptest.NewRecorder()
@@ -46,10 +48,18 @@ func TestRequireHybridScenario(t *testing.T) {
 		if rec.Code != tc.want {
 			t.Errorf("%s: status %d, want %d", name, rec.Code, tc.want)
 		}
-		// Both answers come from the scenario, sealed to the request; a
-		// decryption failure would be a plaintext 400 without a nonce.
-		if rec.Header().Get(protocol.ResponseNonceHeader) == "" {
-			t.Errorf("%s: response is not encrypted", name)
+		// Both answers are sealed to the request. Decrypting them proves the
+		// scenario answered: a decryption failure is a plaintext 400.
+		resp := rec.Result()
+		if err := ctx.DecryptResponse(resp); err != nil {
+			t.Fatalf("%s: decrypt response: %v", name, err)
+		}
+		got, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("%s: read response: %v", name, err)
+		}
+		if string(got) != tc.body {
+			t.Errorf("%s: body %q, want %q", name, got, tc.body)
 		}
 	}
 }

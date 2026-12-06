@@ -13,9 +13,9 @@ A fixture file is a JSON array of fixture objects (see `../schema/fixture.schema
 | `decrypt_response` | `exportedSecret`, `requestEnc`, `responseNonce`, `encryptedResponse` (full framed body) | decrypted plaintext | `FRAMING_TRUNCATED`, `CHUNK_TOO_LARGE`, `AEAD_DECRYPT_FAILED`, `SEQUENCE_OVERFLOW`, `INVALID_RESPONSE_NONCE` |
 | `decrypt_response_streaming` | same as `decrypt_response`, plus top-level `chunking` | decrypted plaintext | same as `decrypt_response` |
 | `compute_nonce` | `nonceBase` (12), `seqHex` | nonce (12) | `INVALID_INPUT` |
-| `token_roundtrip` | `json` (token JSON string) | decoded `exportedSecret` (32) `\|\|` `requestEnc` (32) | `INVALID_TOKEN` |
-| `parse_config` | `config` (RFC 9458 key config) | parsed public key (32) | `INVALID_KEY_CONFIG`, `UNSUPPORTED_SUITE` |
-| `marshal_config` | `publicKey` (32), optional `keyId` | marshaled config bytes | `INVALID_KEY_CONFIG` (a public key that is not 32 bytes; verified identical in Go, Python, JS and Rust, Swift has no config marshal) |
+| `token_roundtrip` | `json` (token JSON string) | decoded `exportedSecret` (32) `\|\|` `requestEnc` (32 or 1120) | `INVALID_TOKEN` |
+| `parse_config` | `config` (one or more concatenated RFC 9458 key configs) | the selected public key (32 or 1216) | `INVALID_KEY_CONFIG`, `UNSUPPORTED_SUITE` |
+| `marshal_config` | `publicKey` (32 or 1216), optional `keyId` | marshaled config bytes | `INVALID_KEY_CONFIG` (a public key whose length is not the `Npk` of a supported KEM; verified identical in Go, Python, JS and Rust, Swift has no config marshal) |
 | `decrypt_request` | `mutation`, optional mutation parameters | decrypted request plaintext | `INVALID_ENCAPSULATED_KEY`, `FRAMING_TRUNCATED`, `CHUNK_TOO_LARGE`, `KEY_CONFIG_MISMATCH` |
 | `middleware_request` | `mutation` | no body; the handler reads the request body to EOF and success means that read completed | `AEAD_DECRYPT_FAILED` (a later frame failed inside the handler's read; the authenticated prefix was delivered and is reported in `bytes_emitted_before_error`), `KEY_CONFIG_MISMATCH`, `INVALID_ENCAPSULATED_KEY` |
 | `request` | top-level `request` {`method`, `path`, `headers`, `body_hex`} against the oracle `server_scenario` | decrypted response body; `status`, `response_headers`, `passthrough` also reported | any client-side code: `MISSING_RESPONSE_NONCE`, `UNEXPECTED_REDIRECT`, `INVALID_RESPONSE_NONCE`, `DUPLICATE_RESPONSE_NONCE`, `KEY_CONFIG_MISMATCH`, `FRAMING_TRUNCATED`, `CHUNK_TOO_LARGE`, `AEAD_DECRYPT_FAILED` |
@@ -36,8 +36,11 @@ A fixture file is a JSON array of fixture objects (see `../schema/fixture.schema
   `bytes_emitted_before_error` truthfully.
 - `token_roundtrip` reports the decoded token bytes, not a re-serialized string, so
   JSON formatting differences never affect equality. A malformed token MUST yield
-  `INVALID_TOKEN`, including a field whose decoded length is not 32 bytes.
-- `parse_config` MUST parse the first key config and ignore any following configs.
+  `INVALID_TOKEN`, including an `exportedSecret` that is not 32 bytes or a
+  `requestEnc` that is not 32 or 1120 bytes.
+- `parse_config` MUST parse the concatenated key configs and select one as SPEC
+  Section 3.2 says; it reports the selected public key, whichever position its
+  config had.
 - A complete ciphertext frame shorter than the AEAD tag is an authentication
   failure, not truncated framing: the declared frame was completely received.
 - Partial 1-, 2-, and 3-byte length prefixes at entity-body EOF are
