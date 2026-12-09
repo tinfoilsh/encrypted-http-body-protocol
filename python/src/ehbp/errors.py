@@ -8,7 +8,7 @@ caller only and are never sent on the wire (SPEC 5.4.4).
 from __future__ import annotations
 
 from enum import Enum
-from typing import ClassVar, Optional
+from typing import ClassVar
 
 
 class Code(str, Enum):
@@ -105,6 +105,6 @@ class InvalidInputError(EHBPError):
     code = Code.INVALID_INPUT
 
 
-def code_of(err: BaseException) -> Optional[Code]:
+def code_of(err: BaseException) -> Code | None:
     """Return the canonical code of ``err``, or ``None`` for a non-EHBP error."""
     return err.code if isinstance(err, EHBPError) else None

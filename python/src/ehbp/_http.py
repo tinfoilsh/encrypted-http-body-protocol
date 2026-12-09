@@ -9,7 +9,6 @@ problem response, and parsing the response nonce header.
 from __future__ import annotations
 
 import json
-from typing import Optional
 
 import httpx
 
@@ -77,7 +76,7 @@ def response_nonce(headers: httpx.Headers) -> bytes:
     return nonce
 
 
-def response_nonce_for_status(status: int, headers: httpx.Headers) -> Optional[bytes]:
+def response_nonce_for_status(status: int, headers: httpx.Headers) -> bytes | None:
     # A redirect is refused with or without a nonce: its Location is not
     # authenticated, and following it can swap the encrypted exchange for a
     # bodyless one that EHBP does not protect.

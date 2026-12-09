@@ -15,7 +15,7 @@ streams work without buffering.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
-from typing import Optional, cast
+from typing import cast
 
 import httpx
 
@@ -147,7 +147,7 @@ class EHBPTransport(httpx.BaseTransport):
         self,
         identity: ServerIdentity,
         *,
-        inner: Optional[httpx.BaseTransport] = None,
+        inner: httpx.BaseTransport | None = None,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> None:
         self._identity = identity
@@ -159,7 +159,7 @@ class EHBPTransport(httpx.BaseTransport):
         cls,
         public_key_hex: str,
         *,
-        inner: Optional[httpx.BaseTransport] = None,
+        inner: httpx.BaseTransport | None = None,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> EHBPTransport:
         return cls(
@@ -229,7 +229,7 @@ class AsyncEHBPTransport(httpx.AsyncBaseTransport):
         self,
         identity: ServerIdentity,
         *,
-        inner: Optional[httpx.AsyncBaseTransport] = None,
+        inner: httpx.AsyncBaseTransport | None = None,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> None:
         self._identity = identity
@@ -241,7 +241,7 @@ class AsyncEHBPTransport(httpx.AsyncBaseTransport):
         cls,
         public_key_hex: str,
         *,
-        inner: Optional[httpx.AsyncBaseTransport] = None,
+        inner: httpx.AsyncBaseTransport | None = None,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> AsyncEHBPTransport:
         return cls(

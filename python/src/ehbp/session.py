@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any, Union
+from typing import Any
 
 from .derive import FrameDecryptor, decrypt_framed_response, derive_response_keys
 from .errors import InvalidResponseNonceError, InvalidTokenError
@@ -80,7 +80,7 @@ class SessionRecoveryToken:
         return cls(exported_secret, request_enc)
 
     @classmethod
-    def from_json(cls, data: Union[str, bytes]) -> SessionRecoveryToken:
+    def from_json(cls, data: str | bytes) -> SessionRecoveryToken:
         try:
             decoded = json.loads(data)
         except (TypeError, ValueError) as err:

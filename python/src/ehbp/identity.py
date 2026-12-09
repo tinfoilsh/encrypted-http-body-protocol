@@ -6,7 +6,6 @@ import itertools
 import struct
 from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass
-from typing import Optional
 
 from pyhpke import AEADId, CipherSuite, KDFId, KEMId
 from pyhpke.aead import AEAD
@@ -122,7 +121,7 @@ async def _seal_frames_async(sender, chunks: AsyncIterable[bytes]) -> AsyncItera
         yield _seal(sender, buf)
 
 
-def _first_nonempty(chunks: Iterable[bytes]) -> Optional[Iterator[bytes]]:
+def _first_nonempty(chunks: Iterable[bytes]) -> Iterator[bytes] | None:
     """Return the source re-headed with its first non-empty chunk, or None if empty."""
     it = iter(chunks)
     for first in it:
@@ -131,7 +130,7 @@ def _first_nonempty(chunks: Iterable[bytes]) -> Optional[Iterator[bytes]]:
     return None
 
 
-async def _first_nonempty_async(chunks: AsyncIterable[bytes]) -> Optional[AsyncIterator[bytes]]:
+async def _first_nonempty_async(chunks: AsyncIterable[bytes]) -> AsyncIterator[bytes] | None:
     it = chunks.__aiter__()
     async for first in it:
         if len(first):
@@ -188,7 +187,7 @@ class ServerIdentity:
         Parsing stops at a config whose KEM is unknown, since its public key
         length is unknown; that is an error only when nothing usable preceded it.
         """
-        best: Optional[ServerIdentity] = None
+        best: ServerIdentity | None = None
         offset = 0
         while True:
             parsed, offset_or_kem = cls._parse_config(data, offset)
@@ -204,7 +203,7 @@ class ServerIdentity:
                 return best
 
     @classmethod
-    def _parse_config(cls, data: bytes, offset: int) -> tuple[Optional[ServerIdentity], int]:
+    def _parse_config(cls, data: bytes, offset: int) -> tuple[ServerIdentity | None, int]:
         """Parse one config at ``offset``; ``(None, kem_id)`` when its KEM is unsupported."""
         if len(data) - offset < 1:
             raise InvalidKeyConfigError("missing key id")
@@ -288,7 +287,7 @@ class ServerIdentity:
             token=stream.token,
         )
 
-    def encrypt_request_stream(self, chunks: Iterable[bytes]) -> Optional[EncryptedRequestStream]:
+    def encrypt_request_stream(self, chunks: Iterable[bytes]) -> EncryptedRequestStream | None:
         """Seal a request body lazily, one frame at a time, as ``chunks`` is consumed.
 
         The source is read up to its first non-empty chunk to decide whether a
@@ -305,7 +304,7 @@ class ServerIdentity:
 
     async def encrypt_request_stream_async(
         self, chunks: AsyncIterable[bytes]
-    ) -> Optional[EncryptedRequestStream]:
+    ) -> EncryptedRequestStream | None:
         source = await _first_nonempty_async(chunks)
         if source is None:
             return None
