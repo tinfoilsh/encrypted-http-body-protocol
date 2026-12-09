@@ -19,6 +19,7 @@ import okio.blackholeSink
 import okio.buffer
 import okio.source
 import sh.tinfoil.ehbp.EhbpTestServer
+import sh.tinfoil.ehbp.toHex
 import sh.tinfoil.ehbp.identity.KemIdMlkem768X25519
 import sh.tinfoil.ehbp.identity.KeyConfigError
 import sh.tinfoil.ehbp.identity.isKeyConfigError
@@ -225,9 +226,35 @@ class ClientTest {
         tr.roundTrip(req).use { assertEquals("", it.body!!.string()) }
 
         srv.tweak = { _, _ -> ByteArray(0) }
-        tr.roundTrip(req).use {
-            assertEquals(Code.FramingTruncated, assertFailsWith<ProtocolError> { it.body!!.bytes() }.code)
-            assertNull(tr.getSessionRecoveryToken())
+        assertEquals(Code.FramingTruncated, assertFailsWith<ProtocolError> { tr.roundTrip(req) }.code)
+        assertNull(tr.getSessionRecoveryToken())
+    }
+
+    @Test
+    fun forgedSuccessNeverReachesTheCaller() {
+        val identity = newIdentity()
+        val random = java.security.SecureRandom()
+        for (body in listOf(ByteArray(0), ByteArray(8), java.nio.ByteBuffer.allocate(36).putInt(32).put(ByteArray(32).also { random.nextBytes(it) }).array())) {
+            var closed = false
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val src = object : java.io.ByteArrayInputStream(body) {
+                    override fun close() { closed = true; super.close() }
+                }
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK")
+                    .addHeader(ResponseNonceHeader, ByteArray(32).also { random.nextBytes(it) }.toHex())
+                    .body(object : ResponseBody() {
+                        private val s = src.source().buffer()
+                        override fun contentType(): MediaType? = null
+                        override fun contentLength() = -1L
+                        override fun source(): BufferedSource = s
+                    }).build()
+            }.build()
+            val tr = newTransportWithConfig("https://example.test", identity.marshalConfig(), http)
+            val e = assertFailsWith<ProtocolError> { tr.roundTrip(post("https://example.test/x", "request")) }
+            assertEquals(if (body.size == 36) Code.AEADDecryptFailed else Code.FramingTruncated, e.code)
+            assertNull(tr.getSessionRecoveryToken(), "a forged success consumes the token")
+            assertTrue(closed, "the forged body is closed")
         }
     }
 
@@ -287,9 +314,9 @@ class ClientTest {
                 .build()
         }.build()
         val tr = newTransportWithConfig("https://example.test", identity.marshalConfig(), http)
-        tr.roundTrip(post("https://example.test/x", "request")).use { resp ->
-            assertEquals(Code.ChunkTooLarge, assertFailsWith<ProtocolError> { resp.body!!.bytes() }.code)
-        }
+        assertEquals(Code.ChunkTooLarge, assertFailsWith<ProtocolError> {
+            tr.roundTrip(post("https://example.test/x", "request"))
+        }.code)
     }
 
     @Test
@@ -483,7 +510,12 @@ class ClientTest {
             val tr = newTransport(srv.url)
             var err: Throwable? = null
             val t = thread {
-                err = runCatching { tr.roundTrip(post("${srv.url}/x", "payload")).body!!.bytes() }.exceptionOrNull()
+                // Two frames: the first authenticates, so the tampered second fails in the body stream.
+                err = runCatching {
+                    val resp = tr.roundTrip(post("${srv.url}/x", "payload".repeat(2000)))
+                    assertNotNull(tr.getSessionRecoveryToken(), "token held while the body streams")
+                    resp.body!!.bytes()
+                }.exceptionOrNull()
             }
             assertTrue(started.await(5, TimeUnit.SECONDS))
             assertNotNull(tr.getSessionRecoveryToken(), "token readable while the response is pending")

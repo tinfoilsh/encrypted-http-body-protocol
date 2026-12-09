@@ -18,6 +18,9 @@ import {
   serializeSessionRecoveryToken,
   deserializeSessionRecoveryToken,
   InvalidTokenError,
+  AeadDecryptFailedError,
+  ChunkTooLargeError,
+  FramingTruncatedError,
 } from '../index.js';
 import type { SessionRecoveryToken } from '../index.js';
 import { PROTOCOL } from '../protocol.js';
@@ -138,6 +141,30 @@ async function buildEncryptedResponse(
       [PROTOCOL.RESPONSE_NONCE_HEADER]: bytesToHex(responseNonce),
     },
   });
+}
+
+/**
+ * A random token and response nonce plus the LEN || CIPHERTEXT frames that the
+ * server would send for them, one per plaintext, sealed in sequence.
+ */
+async function sealResponseFrames(plaintexts: string[]): Promise<{
+  token: SessionRecoveryToken;
+  nonce: string;
+  frames: Uint8Array[];
+}> {
+  const token: SessionRecoveryToken = {
+    exportedSecret: crypto.getRandomValues(new Uint8Array(EXPORT_LENGTH)),
+    requestEnc: crypto.getRandomValues(new Uint8Array(32)),
+  };
+  const nonce = crypto.getRandomValues(new Uint8Array(RESPONSE_NONCE_LENGTH));
+  const km = await deriveResponseKeys(token.exportedSecret, token.requestEnc, nonce);
+  const frames: Uint8Array[] = [];
+  for (let i = 0; i < plaintexts.length; i++) {
+    frames.push(encodeSingleChunk(
+      await encryptChunk(km, i, new TextEncoder().encode(plaintexts[i])),
+    ));
+  }
+  return { token, nonce: bytesToHex(nonce), frames };
 }
 
 /**
@@ -442,26 +469,27 @@ describe('Session Recovery Token', () => {
         headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce },
       });
 
-      const decrypted = await decryptResponseWithToken(truncated, token);
-      await assert.rejects(() => decrypted.text(), /truncated encrypted response chunk/);
+      await assert.rejects(
+        () => decryptResponseWithToken(truncated, token),
+        (err: unknown) => err instanceof FramingTruncatedError
+          && /truncated encrypted response chunk/.test(err.message),
+      );
     });
 
     it('should cancel the encrypted source when the decrypted body is cancelled', async () => {
-      const token: SessionRecoveryToken = {
-        exportedSecret: new Uint8Array(32),
-        requestEnc: new Uint8Array(32),
-      };
+      const { token, nonce, frames } = await sealResponseFrames(['first']);
       let sourceCancelled = false;
       const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          // The first frame releases the response; the source stays open.
+          controller.enqueue(frames[0]);
+        },
         cancel() {
           sourceCancelled = true;
         },
       });
       const response = new Response(source, {
-        headers: {
-          [PROTOCOL.RESPONSE_NONCE_HEADER]:
-            bytesToHex(new Uint8Array(RESPONSE_NONCE_LENGTH)),
-        },
+        headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce },
       });
 
       const decrypted = await decryptResponseWithToken(response, token);
@@ -605,8 +633,10 @@ describe('Session Recovery Token', () => {
         headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce },
       });
 
-      const decrypted = await decryptResponseWithToken(response, token);
-      await assert.rejects(() => decrypted.text(), /maximum allowed size/);
+      await assert.rejects(
+        () => decryptResponseWithToken(response, token),
+        (err: unknown) => err instanceof ChunkTooLargeError,
+      );
     });
 
     it('should cancel the upstream body when a chunk exceeds the maximum size', async () => {
@@ -632,8 +662,10 @@ describe('Session Recovery Token', () => {
         headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce },
       });
 
-      const decrypted = await decryptResponseWithToken(response, token);
-      await assert.rejects(() => decrypted.text(), /maximum allowed size/);
+      await assert.rejects(
+        () => decryptResponseWithToken(response, token),
+        /maximum allowed size/,
+      );
       assert.strictEqual(
         upstreamCancelled,
         true,
@@ -662,11 +694,12 @@ describe('Session Recovery Token', () => {
         headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce },
       });
 
-      const decrypted = await decryptResponseWithToken(response, token, () => {
-        throw new Error('error callback failed');
-      });
-
-      await assert.rejects(() => decrypted.text(), /maximum allowed size/);
+      await assert.rejects(
+        () => decryptResponseWithToken(response, token, () => {
+          throw new Error('error callback failed');
+        }),
+        /maximum allowed size/,
+      );
       assert.strictEqual(upstreamCancelled, true);
     });
 
@@ -693,13 +726,237 @@ describe('Session Recovery Token', () => {
         requestEnc: crypto.getRandomValues(new Uint8Array(32)),
       };
 
-      const decrypted = await decryptResponseWithToken(encryptedResponse, badToken);
-
-      // The stream-level decryption fails when you actually try to read
+      // The first chunk fails to open, so the response is never returned.
       await assert.rejects(
-        () => decrypted.text(),
-        /Decryption failed/
+        () => decryptResponseWithToken(encryptedResponse, badToken),
+        (err: unknown) => err instanceof AeadDecryptFailedError
+          && /Decryption failed at chunk 0/.test(err.message),
       );
+    });
+  });
+
+  describe('first-chunk gate', () => {
+    /** Rejects if `promise` has not settled within a second. */
+    async function settlesPromptly<T>(promise: Promise<T>, what: string): Promise<T> {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${what} did not settle`)), 1000);
+      });
+      try {
+        return await Promise.race([promise, deadline]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function counters() {
+      const calls = { error: 0, complete: 0 };
+      return {
+        calls,
+        onError: () => { calls.error++; },
+        onComplete: () => { calls.complete++; },
+      };
+    }
+
+    it('should reject a forged success whose frame does not authenticate', async () => {
+      const token: SessionRecoveryToken = {
+        exportedSecret: crypto.getRandomValues(new Uint8Array(EXPORT_LENGTH)),
+        requestEnc: crypto.getRandomValues(new Uint8Array(32)),
+      };
+      const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(RESPONSE_NONCE_LENGTH)));
+      const garbage = encodeSingleChunk(crypto.getRandomValues(new Uint8Array(48)));
+      const forged = new Response(toArrayBuffer(garbage), {
+        status: 200,
+        headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce },
+      });
+
+      await assert.rejects(
+        () => decryptResponseWithToken(forged, token),
+        (err: unknown) => err instanceof AeadDecryptFailedError,
+      );
+    });
+
+    it('should reject a forged success with an empty body', async () => {
+      const { token, nonce } = await sealResponseFrames([]);
+      const { calls, onError, onComplete } = counters();
+      const forged = new Response(new Uint8Array(0), {
+        status: 200,
+        headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce },
+      });
+
+      await assert.rejects(
+        () => decryptResponseWithToken(forged, token, onError, onComplete),
+        (err: unknown) => err instanceof FramingTruncatedError
+          && /FRAMING_TRUNCATED: response ended before any authenticated chunk/.test(err.message),
+      );
+      assert.deepStrictEqual(calls, { error: 1, complete: 0 });
+    });
+
+    it('should still reject a 204 that carries a nonce', async () => {
+      const { token, nonce } = await sealResponseFrames([]);
+      await assert.rejects(
+        () => decryptResponseWithToken(
+          new Response(null, { status: 204, headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce } }),
+          token,
+        ),
+        (err: unknown) => err instanceof FramingTruncatedError,
+      );
+    });
+
+    it('should resolve a sealed error status with an empty body', async () => {
+      const { token, nonce } = await sealResponseFrames([]);
+      const { calls, onError, onComplete } = counters();
+
+      const decrypted = await decryptResponseWithToken(
+        new Response(new Uint8Array(0), {
+          status: 403,
+          headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce },
+        }),
+        token,
+        onError,
+        onComplete,
+      );
+
+      assert.strictEqual(decrypted.status, 403);
+      assert.strictEqual((await decrypted.arrayBuffer()).byteLength, 0);
+      assert.deepStrictEqual(calls, { error: 0, complete: 1 });
+    });
+
+    it('should reject a sealed error status whose frame does not authenticate', async () => {
+      const { token, nonce, frames } = await sealResponseFrames(['denied']);
+      const corrupted = frames[0].slice();
+      corrupted[corrupted.length - 1] ^= 1;
+
+      await assert.rejects(
+        () => decryptResponseWithToken(
+          new Response(toArrayBuffer(corrupted), {
+            status: 403,
+            headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce },
+          }),
+          token,
+        ),
+        (err: unknown) => err instanceof AeadDecryptFailedError,
+      );
+    });
+
+    it('should release on a first chunk sealing an empty plaintext', async () => {
+      const { token, nonce, frames } = await sealResponseFrames(['', 'data']);
+      const { calls, onError, onComplete } = counters();
+      let sourceController!: ReadableStreamDefaultController<Uint8Array>;
+      const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          sourceController = controller;
+          controller.enqueue(frames[0]);
+        },
+      });
+
+      // The second frame is held back until the promise has resolved.
+      const decrypted = await settlesPromptly(
+        decryptResponseWithToken(
+          new Response(source, { headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce } }),
+          token,
+          onError,
+          onComplete,
+        ),
+        'decryptResponseWithToken',
+      );
+      assert.strictEqual(decrypted.status, 200);
+      assert.deepStrictEqual(calls, { error: 0, complete: 0 });
+
+      sourceController.enqueue(frames[1]);
+      sourceController.close();
+      assert.strictEqual(await decrypted.text(), 'data');
+      assert.deepStrictEqual(calls, { error: 0, complete: 1 });
+    });
+
+    it('should cancel the source and report once when the first chunk fails', async () => {
+      const { token, nonce, frames } = await sealResponseFrames(['first']);
+      const corrupted = frames[0].slice();
+      corrupted[corrupted.length - 1] ^= 1;
+      const { calls, onError, onComplete } = counters();
+      let cancelReason: unknown;
+      const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          // An attacker keeps the connection open after the bad frame.
+          controller.enqueue(corrupted);
+        },
+        cancel(reason) {
+          cancelReason = reason;
+        },
+      });
+
+      let rejection: unknown;
+      await assert.rejects(
+        () => decryptResponseWithToken(
+          new Response(source, { headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce } }),
+          token,
+          onError,
+          onComplete,
+        ),
+        (err: unknown) => {
+          rejection = err;
+          return err instanceof AeadDecryptFailedError;
+        },
+      );
+      assert.strictEqual(cancelReason, rejection);
+      assert.deepStrictEqual(calls, { error: 1, complete: 0 });
+    });
+
+    it('should surface an abort while waiting for the first chunk', async () => {
+      const { token, nonce } = await sealResponseFrames([]);
+      const { calls, onError, onComplete } = counters();
+      let sourceController!: ReadableStreamDefaultController<Uint8Array>;
+      const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          sourceController = controller;
+        },
+      });
+
+      const pending = decryptResponseWithToken(
+        new Response(source, { headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce } }),
+        token,
+        onError,
+        onComplete,
+      );
+      const abort = new DOMException('The operation was aborted.', 'AbortError');
+      sourceController.error(abort);
+
+      await assert.rejects(pending, (err: unknown) => err === abort);
+      assert.deepStrictEqual(calls, { error: 1, complete: 0 });
+    });
+
+    it('should continue the sequence after the first chunk and fail later chunks in the body', async () => {
+      const { token, nonce, frames } = await sealResponseFrames(['first', 'second', 'third']);
+      const corrupted = frames[2].slice();
+      corrupted[corrupted.length - 1] ^= 1;
+      const { calls, onError, onComplete } = counters();
+      let sourceController!: ReadableStreamDefaultController<Uint8Array>;
+      const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          sourceController = controller;
+          controller.enqueue(frames[0]);
+        },
+      });
+
+      const decrypted = await decryptResponseWithToken(
+        new Response(source, { headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce } }),
+        token,
+        onError,
+        onComplete,
+      );
+      const reader = decrypted.body!.getReader();
+      assert.strictEqual(new TextDecoder().decode((await reader.read()).value), 'first');
+
+      sourceController.enqueue(frames[1]);
+      assert.strictEqual(new TextDecoder().decode((await reader.read()).value), 'second');
+
+      sourceController.enqueue(corrupted);
+      await assert.rejects(
+        reader.read(),
+        (err: unknown) => err instanceof AeadDecryptFailedError
+          && /Decryption failed at chunk 2/.test(err.message),
+      );
+      assert.deepStrictEqual(calls, { error: 1, complete: 0 });
     });
   });
 
@@ -1038,7 +1295,8 @@ describe('Session Recovery Token', () => {
       globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
         const request = input instanceof Request ? input : new Request(input);
         requestCount++;
-        const response = await buildEncryptedResponse(request, privateKey, 'ok');
+        // The second frame is corrupted, so the first one releases the response.
+        const response = await buildStreamingEncryptedResponse(request, privateKey, ['o', 'k']);
         if (requestCount === 2) {
           latestRequestEnc = request.headers.get(PROTOCOL.ENCAPSULATED_KEY_HEADER)!;
           return response;
@@ -1075,7 +1333,8 @@ describe('Session Recovery Token', () => {
       const originalFetch = globalThis.fetch;
       globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
         const request = input instanceof Request ? input : new Request(input);
-        const response = await buildEncryptedResponse(request, privateKey, 'ok');
+        // The second frame is corrupted, so the first one releases the response.
+        const response = await buildStreamingEncryptedResponse(request, privateKey, ['o', 'k']);
         const nonce = response.headers.get(PROTOCOL.RESPONSE_NONCE_HEADER)!;
         const corrupted = new Uint8Array(await response.arrayBuffer());
         corrupted[corrupted.length - 1] ^= 1;
@@ -1097,6 +1356,37 @@ describe('Session Recovery Token', () => {
       }
     });
 
+    it('should clear the token when the first chunk fails to authenticate', async () => {
+      const { identity, privateKey } = await generateTestKeys();
+      const { Transport } = await import('../client.js');
+      const transport = new Transport(identity, 'server.test');
+
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+        const request = input instanceof Request ? input : new Request(input);
+        const response = await buildEncryptedResponse(request, privateKey, 'ok');
+        const nonce = response.headers.get(PROTOCOL.RESPONSE_NONCE_HEADER)!;
+        const corrupted = new Uint8Array(await response.arrayBuffer());
+        corrupted[corrupted.length - 1] ^= 1;
+        return new Response(toArrayBuffer(corrupted), {
+          headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: nonce },
+        });
+      }) as typeof fetch;
+
+      try {
+        await assert.rejects(
+          () => transport.post('https://server.test/api', 'request'),
+          (err: unknown) => err instanceof AeadDecryptFailedError,
+        );
+        assert.throws(
+          () => transport.getSessionRecoveryToken(),
+          /No session recovery token available/,
+        );
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+
     it('should clear the latest token and cancel upstream after a read failure', async () => {
       const { identity } = await generateTestKeys();
       const { Transport } = await import('../client.js');
@@ -1109,11 +1399,18 @@ describe('Session Recovery Token', () => {
         rejectRead = reject;
       });
       let cancelReason: unknown;
+      let readStarted!: () => void;
+      const reading = new Promise<void>((resolve) => {
+        readStarted = resolve;
+      });
       globalThis.fetch = (async (): Promise<Response> => {
         const source = new ReadableStream<Uint8Array>();
         Object.defineProperty(source, 'getReader', {
           value: () => ({
-            read: () => readResult,
+            read: () => {
+              readStarted();
+              return readResult;
+            },
             cancel: async (reason?: unknown) => {
               cancelReason = reason;
             },
@@ -1128,10 +1425,13 @@ describe('Session Recovery Token', () => {
       }) as typeof fetch;
 
       try {
-        const response = await transport.post('https://server.test/api', 'request');
+        // The read fails while the client waits for the first chunk, so the
+        // response promise itself rejects with the read error.
+        const pending = transport.post('https://server.test/api', 'request');
+        await reading;
         assert(transport.getSessionRecoveryToken());
         rejectRead(readError);
-        await assert.rejects(response.text(), (error) => error === readError);
+        await assert.rejects(pending, (error) => error === readError);
         assert.throws(
           () => transport.getSessionRecoveryToken(),
           /No session recovery token available/,

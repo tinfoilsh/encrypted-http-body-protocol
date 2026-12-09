@@ -499,8 +499,18 @@ export function deserializeSessionRecoveryToken(json: string): SessionRecoveryTo
 /**
  * Decrypt a response using a SessionRecoveryToken.
  *
- * The returned Response exposes an incremental authenticated plaintext stream:
- * each complete frame is available before the encrypted response reaches EOF.
+ * The returned promise resolves only once the first chunk of an encrypted body
+ * has authenticated (SPEC 5.3); a chunk sealing an empty plaintext counts.
+ * Until then neither the status, the headers nor the body reach the caller, so
+ * a response that carries no authenticated chunk is never returned (the status
+ * and headers themselves stay unauthenticated; SPEC 7.5). A first chunk that
+ * fails to open, or a body that ends before any chunk, rejects the promise
+ * with the error the body stream would otherwise have raised. An error status
+ * may still carry an empty body.
+ *
+ * The returned Response then exposes an incremental authenticated plaintext
+ * stream: each complete frame is available before the encrypted response
+ * reaches EOF, and a failure in a later frame errors the body stream.
  * Cancelling the returned body cancels the encrypted source body.
  */
 export async function decryptResponseWithToken(
@@ -541,10 +551,28 @@ export async function decryptResponseWithToken(
   }
 
   const km = await deriveResponseKeys(token.exportedSecret, token.requestEnc, responseNonce);
+  const frames = new FrameReader(response.body, km);
+
+  // Hold the response back until a chunk authenticates (SPEC 5.3): before
+  // that, an on-path attacker could have forged the status and headers, and
+  // a caller acting on them without reading the body would never learn.
+  let first: Uint8Array | null;
+  try {
+    first = await frames.next();
+    if (first === null && requireChunk) {
+      throw new FramingTruncatedError('response ended before any authenticated chunk');
+    }
+  } catch (error) {
+    notifyObserver(onStreamError);
+    frames.cancel(error).catch(() => {});
+    throw error;
+  }
+  if (first === null) {
+    onStreamComplete?.();
+  }
   const decryptedStream = createDecryptStream(
-    response.body,
-    km,
-    requireChunk,
+    frames,
+    first,
     onStreamError,
     onStreamComplete,
   );
@@ -568,111 +596,163 @@ const MAX_RESPONSE_CHUNK_BYTES = 64 * 1024 * 1024;
 /** 204 No Content and 205 Reset Content. */
 const BODYLESS_SUCCESS_STATUSES: readonly number[] = [204, 205];
 
+/** Calls an observer; its failures must not interrupt stream cleanup. */
+function notifyObserver(observer?: () => void): void {
+  try {
+    observer?.();
+  } catch {
+    // Ignored.
+  }
+}
+
+/**
+ * Parses LEN || CIPHERTEXT frames from an encrypted response body and opens
+ * them in sequence order. Shared by the first-chunk gate in
+ * decryptResponseWithToken and the steady-state stream that follows it.
+ */
+class FrameReader {
+  private buffer = new Uint8Array(0);
+  private seq = 0;
+  private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+
+  constructor(body: ReadableStream<Uint8Array>, private readonly km: ResponseKeyMaterial) {
+    this.reader = body.getReader();
+  }
+
+  /**
+   * Returns the plaintext of the next authenticated chunk, which may be empty,
+   * or null at a clean end of the body. Throws on a framing, size, AEAD or
+   * read failure.
+   */
+  async next(): Promise<Uint8Array | null> {
+    while (true) {
+      if (this.buffer.length >= 4) {
+        const buffer = this.buffer;
+        const chunkLength =
+          ((buffer[0] << 24) | (buffer[1] << 16) | (buffer[2] << 8) | buffer[3]) >>> 0;
+
+        if (chunkLength === 0) {
+          this.buffer = buffer.slice(4);
+          continue;
+        }
+
+        if (chunkLength > MAX_RESPONSE_CHUNK_BYTES) {
+          throw new ChunkTooLargeError('response chunk exceeds maximum allowed size');
+        }
+
+        if (buffer.length >= 4 + chunkLength) {
+          const ciphertext = buffer.slice(4, 4 + chunkLength);
+          this.buffer = buffer.slice(4 + chunkLength);
+          const seq = this.seq++;
+          try {
+            return await decryptChunk(this.km, seq, ciphertext);
+          } catch (error) {
+            throw new AeadDecryptFailedError(
+              `Decryption failed at chunk ${seq}`,
+              { cause: error }
+            );
+          }
+        }
+      }
+
+      let result: ReadableStreamReadResult<Uint8Array>;
+      try {
+        result = await this.reader.read();
+      } catch (error) {
+        throw error instanceof Error ? error : new Error('Encrypted response read failed', {
+          cause: error,
+        });
+      }
+      const { done, value } = result;
+      if (done) {
+        if (this.buffer.length !== 0) {
+          throw new FramingTruncatedError('truncated encrypted response chunk');
+        }
+        return null;
+      }
+
+      const newBuffer = new Uint8Array(this.buffer.length + value.length);
+      newBuffer.set(this.buffer);
+      newBuffer.set(value, this.buffer.length);
+      this.buffer = newBuffer;
+    }
+  }
+
+  cancel(reason?: unknown): Promise<void> {
+    return this.reader.cancel(reason);
+  }
+}
+
+/**
+ * The decrypted body: `first` is the plaintext of the chunk that already
+ * authenticated (null when the body was empty), and the rest is read from
+ * `frames` one chunk per pull.
+ */
 function createDecryptStream(
-  body: ReadableStream<Uint8Array>,
-  km: ResponseKeyMaterial,
-  requireChunk: boolean,
+  frames: FrameReader,
+  first: Uint8Array | null,
   onStreamError?: () => void,
   onStreamComplete?: () => void,
 ): ReadableStream<Uint8Array> {
-  let buffer = new Uint8Array(0);
-  let seq = 0;
-  const reader = body.getReader();
+  let pending = first;
+  let finished = first === null;
   let consumerCancelled = false;
 
   return new ReadableStream({
     async pull(controller) {
-      // Erroring the output stream does not invoke the cancel() handler below,
-      // so the upstream body must be cancelled explicitly; otherwise a rejected
-      // (e.g. oversized) chunk leaves the underlying response downloading.
-      const fail = (error: Error) => {
-        try {
-          onStreamError?.();
-        } catch {
-          // Observer failures must not interrupt stream cleanup.
+      if (finished) {
+        controller.close();
+        return;
+      }
+      if (pending !== null) {
+        const plaintext = pending;
+        pending = null;
+        if (plaintext.length !== 0) {
+          controller.enqueue(plaintext);
+          return;
         }
-        try {
-          controller.error(error);
-        } finally {
-          reader.cancel(error).catch(() => {});
-        }
-      };
+      }
 
       while (true) {
-        if (buffer.length >= 4) {
-          const chunkLength =
-            ((buffer[0] << 24) | (buffer[1] << 16) | (buffer[2] << 8) | buffer[3]) >>> 0;
-
-          if (chunkLength === 0) {
-            buffer = buffer.slice(4);
-            continue;
-          }
-
-          if (chunkLength > MAX_RESPONSE_CHUNK_BYTES) {
-            fail(new ChunkTooLargeError('response chunk exceeds maximum allowed size'));
-            return;
-          }
-
-          if (buffer.length >= 4 + chunkLength) {
-            const ciphertext = buffer.slice(4, 4 + chunkLength);
-            buffer = buffer.slice(4 + chunkLength);
-
-            try {
-              const plaintext = await decryptChunk(km, seq++, ciphertext);
-              // A chunk sealing an empty plaintext authenticates the response
-              // and carries no data.
-              if (plaintext.length === 0) {
-                continue;
-              }
-              controller.enqueue(plaintext);
-              return;
-            } catch (error) {
-              fail(new AeadDecryptFailedError(
-                `Decryption failed at chunk ${seq - 1}`,
-                { cause: error }
-              ));
-              return;
-            }
-          }
-        }
-
-        let result: ReadableStreamReadResult<Uint8Array>;
+        let plaintext: Uint8Array | null;
         try {
-          result = await reader.read();
+          plaintext = await frames.next();
         } catch (error) {
           if (consumerCancelled) {
             return;
           }
-          fail(error instanceof Error ? error : new Error('Encrypted response read failed', {
-            cause: error,
-          }));
+          // Erroring the output stream does not invoke the cancel() handler
+          // below, so the upstream body must be cancelled explicitly;
+          // otherwise a rejected (e.g. oversized) chunk leaves the underlying
+          // response downloading.
+          notifyObserver(onStreamError);
+          try {
+            controller.error(error);
+          } finally {
+            frames.cancel(error).catch(() => {});
+          }
           return;
         }
-        const { done, value } = result;
-        if (done) {
+        if (plaintext === null) {
           if (consumerCancelled) {
             return;
           }
-          if (buffer.length !== 0) {
-            fail(new FramingTruncatedError('truncated encrypted response chunk'));
-          } else if (requireChunk && seq === 0) {
-            fail(new FramingTruncatedError('response ended before any authenticated chunk'));
-          } else {
-            onStreamComplete?.();
-            controller.close();
-          }
+          onStreamComplete?.();
+          controller.close();
           return;
         }
-
-        const newBuffer = new Uint8Array(buffer.length + value.length);
-        newBuffer.set(buffer);
-        newBuffer.set(value, buffer.length);
-        buffer = newBuffer;
+        // A chunk sealing an empty plaintext authenticates the response and
+        // carries no data.
+        if (plaintext.length === 0) {
+          continue;
+        }
+        controller.enqueue(plaintext);
+        return;
       }
     },
     cancel(reason) {
       consumerCancelled = true;
-      return reader.cancel(reason);
+      return frames.cancel(reason);
     },
   });
 }

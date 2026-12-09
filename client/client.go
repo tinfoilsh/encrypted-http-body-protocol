@@ -313,6 +313,15 @@ func (t *Transport) roundTripper() http.RoundTripper {
 	return http.DefaultTransport
 }
 
+// RoundTrip seals the request body to the server and decrypts the response.
+//
+// For an encrypted response, RoundTrip returns only after the first chunk of
+// the body has authenticated (SPEC 5.3), so a response that carries no
+// authenticated chunk never reaches the caller. If that chunk fails to
+// decrypt, or a 1xx or 2xx response ends before any chunk, RoundTrip closes
+// the body and returns a nil response and the error. A failure in a later
+// chunk is returned by a Read of the response body. The status and headers
+// are still not authenticated; see SPEC 7.5.
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := t.validateRequest(req); err != nil {
 		return nil, err
@@ -402,6 +411,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return resp, nil
 		}
 
+		// Blocks until the first chunk authenticates (SPEC 5.3).
 		if err := identity.DecryptResponseWithToken(resp, token); err != nil {
 			resp.Body.Close()
 			t.setToken(generation, nil)

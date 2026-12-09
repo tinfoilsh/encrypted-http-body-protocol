@@ -179,10 +179,18 @@ public struct ResponseDecryptor {
 
     /// Adds one encrypted byte and returns a newly authenticated plaintext chunk, if available.
     public mutating func push(_ byte: UInt8) throws -> Data? {
+        guard let opened = try pushFrame(byte), !opened.isEmpty else { return nil }
+        return opened
+    }
+
+    /// Adds one encrypted byte and returns the plaintext of a chunk that it
+    /// completes and that authenticated, which is empty for a chunk sealing an
+    /// empty plaintext. Unlike the byte overload of `push`, this tells such a chunk
+    /// apart from an incomplete one, which the first-chunk gate needs.
+    mutating func pushFrame(_ byte: UInt8) throws -> Data? {
         buffer.append(byte)
         defer { compactReadBytes() }
-        guard let opened = try decryptNextChunk(), !opened.isEmpty else { return nil }
-        return opened
+        return try decryptNextChunk()
     }
 
     private mutating func decryptNextChunk() throws -> Data? {

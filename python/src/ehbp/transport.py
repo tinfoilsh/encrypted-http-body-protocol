@@ -8,8 +8,14 @@ wrapping an existing inner transport::
     client = httpx.Client(transport=transport)
 
 Request bodies are sealed to the server's HPKE public key; bodyless requests
-pass through unchanged. Responses are decrypted lazily so server-sent event
-streams work without buffering.
+pass through unchanged. An encrypted response is returned only once the first
+chunk of its body has authenticated (SPEC Section 5.3): the transport reads
+from the inner response until then, so a 1xx or 2xx response that carries no
+authenticated chunk never reaches the caller, even with ``stream=True``. A 4xx
+or 5xx response may carry an empty body, and one without
+``Ehbp-Response-Nonce`` is passed through unauthenticated (SPEC 5.3). The
+rest of the body is decrypted as it is read, so server-sent event streams work
+without buffering, and a failure in a later chunk is raised while reading.
 """
 
 from __future__ import annotations
@@ -25,7 +31,7 @@ from ._http import (
     is_success,
     response_nonce_for_status,
 )
-from .derive import FrameDecryptor, derive_response_keys
+from .derive import AsyncFrameReader, FrameDecryptor, FrameReader, derive_response_keys
 from .errors import ChunkTooLargeError
 from .identity import ServerIdentity
 from .protocol import ENCAPSULATED_KEY_HEADER, RESPONSE_NONCE_HEADER
@@ -106,15 +112,25 @@ def _make_decryptor(
 
 
 class _DecryptingByteStream(httpx.SyncByteStream):
-    def __init__(self, response: httpx.Response, decryptor: FrameDecryptor) -> None:
+    """The decrypted body: ``first`` is the plaintext of the chunk that already
+    authenticated (``None`` when the body was empty), and the rest is read from
+    ``frames`` one chunk at a time."""
+
+    def __init__(
+        self, response: httpx.Response, frames: FrameReader, first: bytes | None
+    ) -> None:
         self._response = response
-        self._decryptor = decryptor
+        self._frames = frames
+        self._first = first
 
     def __iter__(self) -> Iterator[bytes]:
         try:
-            for chunk in cast(httpx.SyncByteStream, self._response.stream):
-                yield from self._decryptor.push(chunk)
-            self._decryptor.finish()
+            plaintext, self._first = self._first, None
+            while plaintext is not None:
+                # A chunk sealing an empty plaintext carries no data.
+                if plaintext:
+                    yield plaintext
+                plaintext = self._frames.next()
         finally:
             self._response.close()
 
@@ -123,16 +139,22 @@ class _DecryptingByteStream(httpx.SyncByteStream):
 
 
 class _AsyncDecryptingByteStream(httpx.AsyncByteStream):
-    def __init__(self, response: httpx.Response, decryptor: FrameDecryptor) -> None:
+    """The asynchronous form of :class:`_DecryptingByteStream`."""
+
+    def __init__(
+        self, response: httpx.Response, frames: AsyncFrameReader, first: bytes | None
+    ) -> None:
         self._response = response
-        self._decryptor = decryptor
+        self._frames = frames
+        self._first = first
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         try:
-            async for chunk in cast(httpx.AsyncByteStream, self._response.stream):
-                for plaintext in self._decryptor.push(chunk):
+            plaintext, self._first = self._first, None
+            while plaintext is not None:
+                if plaintext:
                     yield plaintext
-            self._decryptor.finish()
+                plaintext = await self._frames.next()
         finally:
             await self._response.aclose()
 
@@ -210,11 +232,22 @@ class EHBPTransport(httpx.BaseTransport):
                 raise
 
         assert nonce is not None
-        decryptor = _make_decryptor(token, nonce, self._max_response_bytes, response.status_code)
+        # Hold the response back until a chunk authenticates (SPEC 5.3): until
+        # then its status and headers may be forged, and a caller acting on
+        # them without reading the body would never learn.
+        try:
+            decryptor = _make_decryptor(
+                token, nonce, self._max_response_bytes, response.status_code
+            )
+            frames = FrameReader(cast(httpx.SyncByteStream, response.stream), decryptor)
+            first = frames.next()
+        except BaseException:
+            response.close()
+            raise
         return httpx.Response(
             status_code=response.status_code,
             headers=_decrypted_headers(response),
-            stream=_DecryptingByteStream(response, decryptor),
+            stream=_DecryptingByteStream(response, frames, first),
             extensions=response.extensions,
         )
 
@@ -289,11 +322,20 @@ class AsyncEHBPTransport(httpx.AsyncBaseTransport):
                 raise
 
         assert nonce is not None
-        decryptor = _make_decryptor(token, nonce, self._max_response_bytes, response.status_code)
+        # Hold the response back until a chunk authenticates (SPEC 5.3).
+        try:
+            decryptor = _make_decryptor(
+                token, nonce, self._max_response_bytes, response.status_code
+            )
+            frames = AsyncFrameReader(cast(httpx.AsyncByteStream, response.stream), decryptor)
+            first = await frames.next()
+        except BaseException:
+            await response.aclose()
+            raise
         return httpx.Response(
             status_code=response.status_code,
             headers=_decrypted_headers(response),
-            stream=_AsyncDecryptingByteStream(response, decryptor),
+            stream=_AsyncDecryptingByteStream(response, frames, first),
             extensions=response.extensions,
         )
 

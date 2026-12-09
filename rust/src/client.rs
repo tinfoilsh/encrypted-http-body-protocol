@@ -188,6 +188,20 @@ impl Client {
         self.request(Method::DELETE, path_or_url)
     }
 
+    /// Encrypts and sends a prepared `reqwest` request, and returns the
+    /// response with its body decrypted as it is read.
+    ///
+    /// For an encrypted response, this returns only after the first chunk of
+    /// the body has authenticated (a chunk sealing an empty plaintext counts),
+    /// so a response that carries no authenticated chunk never reaches the
+    /// caller (SPEC 5.3). A first chunk that fails to open
+    /// ([`Code::AeadDecryptFailed`], [`Code::ChunkTooLarge`]), a 1xx or 2xx
+    /// response that ends before any chunk ([`Code::FramingTruncated`]), or a
+    /// read error before the first chunk is returned here as the error, not
+    /// from the body. A sealed 4xx or 5xx may still carry an empty body.
+    /// Later chunks are decrypted as they arrive, and a failure in one of
+    /// them surfaces while reading the body. The status and headers are
+    /// still not authenticated (SPEC 7.5).
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn execute(&self, request: reqwest::Request) -> Result<reqwest::Response> {
         let PreparedRawRequest {
@@ -347,12 +361,19 @@ impl Client {
         let key_material =
             derive_response_keys(&token.exported_secret, &token.request_enc, &response_nonce)?;
         strip_encrypted_framing_headers(&mut headers);
+        // Hold the response back until a chunk authenticates (SPEC 5.3):
+        // before that, an on-path attacker could have forged the status and
+        // headers, and a caller acting on them without reading the body
+        // would never learn. On failure the upstream body is dropped here
+        // and the guard clears the session recovery token.
+        let decrypted = open_decrypted_body(
+            response.bytes_stream(),
+            key_material,
+            !may_pass_through(status),
+        )
+        .await?;
         let body = Box::pin(SessionClearingStream {
-            inner: Box::pin(decrypt_response_stream(
-                response.bytes_stream(),
-                key_material,
-                !may_pass_through(status),
-            )),
+            inner: Box::pin(decrypted),
             generation,
             session: Arc::clone(&self.session),
             cleared: false,
@@ -703,6 +724,20 @@ impl RequestBuilder {
             .await
     }
 
+    /// Sends the request and returns the response with its body decrypted
+    /// as it is read.
+    ///
+    /// For an encrypted response, this returns only after the first chunk of
+    /// the body has authenticated (a chunk sealing an empty plaintext counts),
+    /// so a response that carries no authenticated chunk never reaches the
+    /// caller (SPEC 5.3). A first chunk that fails to open
+    /// ([`Code::AeadDecryptFailed`], [`Code::ChunkTooLarge`]), a 1xx or 2xx
+    /// response that ends before any chunk ([`Code::FramingTruncated`]), or a
+    /// read error before the first chunk is returned here as the error, not
+    /// from the body. A sealed 4xx or 5xx may still carry an empty body.
+    /// Later chunks are decrypted as they arrive, and a failure in one of
+    /// them surfaces while reading the body. The status and headers are
+    /// still not authenticated (SPEC 7.5).
     pub async fn send_stream(self) -> Result<StreamingResponse> {
         self.client
             .send_stream_parts(self.method, self.url, self.headers, self.body, self.timeout)
@@ -1129,29 +1164,76 @@ impl Drop for SessionClearingStream {
     }
 }
 
-fn decrypt_response_stream(
-    mut stream: impl Stream<Item = reqwest::Result<Bytes>> + Send + Unpin + 'static,
-    key_material: crate::derive::ResponseKeyMaterial,
-    require_frame: bool,
-) -> impl Stream<Item = Result<Bytes>> + Send {
-    async_stream::try_stream! {
+/// Parses `LEN || CIPHERTEXT` frames from an encrypted response body and
+/// opens them in sequence order. Shared by the first-chunk gate in
+/// [`open_decrypted_body`] and the body stream that follows it.
+struct FrameReader {
+    source: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>,
+    decryptor: ResponseDecryptor,
+}
+
+impl FrameReader {
+    fn new(
+        source: impl Stream<Item = reqwest::Result<Bytes>> + Send + 'static,
+        key_material: crate::derive::ResponseKeyMaterial,
+        require_frame: bool,
+    ) -> Self {
         let mut decryptor = ResponseDecryptor::from_key_material(key_material);
         if require_frame {
             decryptor = decryptor.require_frame();
         }
+        Self {
+            source: Box::pin(source),
+            decryptor,
+        }
+    }
 
-        while let Some(chunk) = poll_next(&mut stream).await {
-            let chunk = chunk?;
-            decryptor.feed(&chunk);
-            while let Some(plaintext) = decryptor.next_frame()? {
+    /// Returns the plaintext of the next authenticated chunk, which may be
+    /// empty, or `None` at a clean end of the body. Fails on a framing, size,
+    /// AEAD or read error, and at the end of a body that must carry a chunk
+    /// but carried none.
+    async fn next(&mut self) -> Result<Option<Vec<u8>>> {
+        loop {
+            if let Some(plaintext) = self.decryptor.next_frame()? {
+                return Ok(Some(plaintext));
+            }
+            match poll_next(&mut self.source).await {
+                Some(chunk) => self.decryptor.feed(&chunk?),
+                None => {
+                    self.decryptor.finish()?;
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
+/// Reads an encrypted response body until its first chunk authenticates (a
+/// chunk sealing an empty plaintext counts) and only then returns the
+/// decrypted body, which yields that chunk's plaintext and then each later
+/// chunk as it arrives (SPEC 5.3). A first chunk that fails, a read error
+/// before it, or a body that ends before any chunk when `require_frame` is
+/// set is returned as the error, and the source is dropped. Failures in
+/// later chunks are yielded by the stream.
+async fn open_decrypted_body(
+    source: impl Stream<Item = reqwest::Result<Bytes>> + Send + 'static,
+    key_material: crate::derive::ResponseKeyMaterial,
+    require_frame: bool,
+) -> Result<impl Stream<Item = Result<Bytes>> + Send> {
+    let mut frames = FrameReader::new(source, key_material, require_frame);
+    let first = frames.next().await?;
+    Ok(async_stream::try_stream! {
+        if let Some(first) = first {
+            if !first.is_empty() {
+                yield Bytes::from(first);
+            }
+            while let Some(plaintext) = frames.next().await? {
                 if !plaintext.is_empty() {
                     yield Bytes::from(plaintext);
                 }
             }
         }
-
-        decryptor.finish()?;
-    }
+    })
 }
 
 async fn poll_next<S>(stream: &mut S) -> Option<S::Item>
@@ -1243,11 +1325,11 @@ mod tests {
             .chunks(3)
             .map(|chunk| Ok::<Bytes, reqwest::Error>(Bytes::copy_from_slice(chunk)))
             .collect();
-        let mut stream = Box::pin(decrypt_response_stream(
-            stream::iter(chunks),
-            key_material,
-            false,
-        ));
+        let mut stream = Box::pin(
+            open_decrypted_body(stream::iter(chunks), key_material, false)
+                .await
+                .unwrap(),
+        );
 
         let mut plaintext = Vec::new();
         while let Some(chunk) = stream.next().await {
@@ -1273,7 +1355,11 @@ mod tests {
             first: Some(Bytes::from(hex::decode(vector.encrypted_response).unwrap())),
             dropped: Arc::clone(&source_dropped),
         };
-        let mut decrypted = Box::pin(decrypt_response_stream(source, key_material, false));
+        let mut decrypted = Box::pin(
+            open_decrypted_body(source, key_material, false)
+                .await
+                .expect("the first frame should open without source EOF"),
+        );
 
         let plaintext = decrypted
             .next()
@@ -1319,7 +1405,11 @@ mod tests {
         let mut coalesced = hex::decode(vector.encrypted_response).unwrap();
         coalesced.extend_from_slice(&crate::derive::frame_chunk(&second).unwrap());
         let source = stream::iter([Ok::<Bytes, reqwest::Error>(Bytes::from(coalesced))]);
-        let mut decrypted = Box::pin(decrypt_response_stream(source, key_material, false));
+        let mut decrypted = Box::pin(
+            open_decrypted_body(source, key_material, false)
+                .await
+                .unwrap(),
+        );
 
         let first = decrypted.next().await.unwrap().unwrap();
         assert_eq!(hex::encode(first), vector.plaintext);
@@ -1378,15 +1468,39 @@ mod tests {
         // A length prefix declaring a ~4 GiB chunk must be rejected before buffering.
         let framed = Bytes::from_static(&[0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
         let chunks = stream::iter([Ok::<Bytes, reqwest::Error>(framed)]);
-        let mut stream = Box::pin(decrypt_response_stream(chunks, key_material, false));
-
-        let err = stream
-            .next()
+        let err = open_decrypted_body(chunks, key_material, false)
             .await
-            .expect("stream should yield an item")
-            .unwrap_err();
+            .err()
+            .expect("an oversized first chunk must fail the open");
 
         assert!(matches!(err, Error::Coded(Code::ChunkTooLarge, _)));
+    }
+
+    #[tokio::test]
+    async fn failed_first_chunk_drops_the_source() {
+        let key_material = crate::derive::ResponseKeyMaterial {
+            key: [0u8; crate::protocol::AES256_KEY_LENGTH],
+            nonce_base: [0u8; crate::protocol::AES_GCM_NONCE_LENGTH],
+        };
+        // The source delivers one garbage frame and then never ends, so only
+        // an error at the open can release the caller.
+        let source_dropped = Arc::new(AtomicBool::new(false));
+        let source = DropTrackedResponseStream {
+            first: Some(Bytes::from(garbage_frame())),
+            dropped: Arc::clone(&source_dropped),
+        };
+
+        let err = tokio::time::timeout(
+            GATE_TIMEOUT,
+            open_decrypted_body(source, key_material, true),
+        )
+        .await
+        .expect("a failed first chunk must not wait for more input")
+        .err()
+        .expect("a first chunk that does not authenticate must fail the open");
+
+        assert!(matches!(err, Error::Coded(Code::AeadDecryptFailed, _)));
+        assert!(source_dropped.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
@@ -2718,6 +2832,341 @@ mod tests {
         for streaming in [false, true] {
             let client = client_with_slow_response(Duration::from_millis(500)).await;
             assert_timed_out(send_with_timeout(&client, streaming, None).await);
+        }
+    }
+
+    /// A reply from `client_with_scripted_reply`. `parts` are written as HTTP
+    /// chunks; with `hold` set, the server writes the first part and waits
+    /// for a notification before writing the rest.
+    struct ScriptedReply {
+        status: u16,
+        parts: Vec<Vec<u8>>,
+        hold: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    /// The nonce that every scripted reply carries. Forged replies use it as
+    /// an arbitrary value with bodies that were never sealed under it.
+    const SCRIPTED_NONCE: [u8; RESPONSE_NONCE_LENGTH] = [3; RESPONSE_NONCE_LENGTH];
+
+    /// Serves every connection the reply that `script` builds from the
+    /// response keys of the encrypted request it received.
+    async fn client_with_scripted_reply<F>(script: F) -> Client
+    where
+        F: Fn(&crate::derive::ResponseKeyMaterial) -> ScriptedReply + Send + Sync + 'static,
+    {
+        use hpke::{
+            aead::AesGcm256,
+            kdf::HkdfSha256,
+            kem::{Kem as _, X25519HkdfSha256},
+            setup_receiver, Deserializable as _, OpModeR, Serializable as _,
+        };
+
+        use crate::protocol::{EXPORT_LABEL, EXPORT_LENGTH, HPKE_REQUEST_INFO};
+
+        let (private_key, public_key) = X25519HkdfSha256::gen_keypair();
+        let private_key = Arc::new(private_key);
+        let script = Arc::new(script);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let private_key = Arc::clone(&private_key);
+                let script = Arc::clone(&script);
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !bytes.windows(5).any(|window| window == b"0\r\n\r\n") {
+                        let n = socket.read(&mut buf).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        bytes.extend_from_slice(&buf[..n]);
+                    }
+                    let request = String::from_utf8_lossy(&bytes).to_string();
+                    let enc_hex = request
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.trim()
+                                .eq_ignore_ascii_case(ENCAPSULATED_KEY_HEADER)
+                                .then(|| value.trim().to_string())
+                        })
+                        .expect("request must carry the encapsulated key header");
+                    let request_enc = hex::decode(&enc_hex).unwrap();
+                    let encapped_key =
+                        <X25519HkdfSha256 as hpke::kem::Kem>::EncappedKey::from_bytes(&request_enc)
+                            .unwrap();
+                    let receiver = setup_receiver::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+                        &OpModeR::Base,
+                        &private_key,
+                        &encapped_key,
+                        HPKE_REQUEST_INFO,
+                    )
+                    .unwrap();
+                    let mut exported_secret = vec![0u8; EXPORT_LENGTH];
+                    receiver.export(EXPORT_LABEL, &mut exported_secret).unwrap();
+                    let key_material =
+                        derive_response_keys(&exported_secret, &request_enc, &SCRIPTED_NONCE)
+                            .unwrap();
+                    let reply = script(&key_material);
+
+                    let bodyless = reply.status == 204;
+                    let header = format!(
+                        "HTTP/1.1 {} Scripted\r\n{RESPONSE_NONCE_HEADER}: {}\r\n{}Connection: close\r\n\r\n",
+                        reply.status,
+                        hex::encode(SCRIPTED_NONCE),
+                        if bodyless { "" } else { "Transfer-Encoding: chunked\r\n" },
+                    );
+                    if socket.write_all(header.as_bytes()).await.is_err() || bodyless {
+                        return;
+                    }
+                    for (index, part) in reply.parts.iter().enumerate() {
+                        if index == 1 {
+                            if let Some(hold) = &reply.hold {
+                                hold.notified().await;
+                            }
+                        }
+                        let mut chunk = format!("{:x}\r\n", part.len()).into_bytes();
+                        chunk.extend_from_slice(part);
+                        chunk.extend_from_slice(b"\r\n");
+                        if socket.write_all(&chunk).await.is_err() {
+                            return;
+                        }
+                    }
+                    let _ = socket.write_all(b"0\r\n\r\n").await;
+                });
+            }
+        });
+
+        let identity = ServerIdentity::from_public_key_bytes(&public_key.to_bytes()).unwrap();
+        Client::with_identity_and_http_client(
+            Url::parse(&format!("http://{addr}/")).unwrap(),
+            identity,
+            reqwest::Client::new(),
+        )
+        .unwrap()
+    }
+
+    fn sealed_frame(
+        key_material: &crate::derive::ResponseKeyMaterial,
+        seq: u64,
+        plaintext: &[u8],
+    ) -> Vec<u8> {
+        use aes_gcm::{
+            aead::{Aead as _, KeyInit as _, Payload},
+            Aes256Gcm, Nonce,
+        };
+
+        let cipher = Aes256Gcm::new_from_slice(&key_material.key).unwrap();
+        let nonce = crate::derive::compute_nonce(&key_material.nonce_base, seq);
+        let ciphertext = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext,
+                    aad: &[],
+                },
+            )
+            .unwrap();
+        crate::derive::frame_chunk(&ciphertext).unwrap()
+    }
+
+    /// A length-prefixed frame that no key opens.
+    fn garbage_frame() -> Vec<u8> {
+        crate::derive::frame_chunk(&[0xAB; 32]).unwrap()
+    }
+
+    /// The two calls that return a response before its body is read.
+    #[derive(Clone, Copy, Debug)]
+    enum Via {
+        SendStream,
+        Execute,
+    }
+
+    const VIAS: [Via; 2] = [Via::SendStream, Via::Execute];
+
+    /// Bounds every wait on the scripted server, so a response held back by
+    /// the client fails the test instead of hanging it.
+    const GATE_TIMEOUT: Duration = Duration::from_secs(5);
+
+    type BodyStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
+
+    async fn open_via(client: &Client, via: Via) -> Result<(StatusCode, BodyStream)> {
+        let opened = async {
+            match via {
+                Via::SendStream => {
+                    let response = client.post("/secure")?.body("secret").send_stream().await?;
+                    Ok((response.status(), response.into_stream()))
+                }
+                Via::Execute => {
+                    let request = reqwest::Client::new()
+                        .post(client.base_url.join("secure")?)
+                        .body("secret")
+                        .build()?;
+                    let response = client.execute(request).await?;
+                    Ok((
+                        response.status(),
+                        response.bytes_stream().map_reqwest_error(),
+                    ))
+                }
+            }
+        };
+        tokio::time::timeout(GATE_TIMEOUT, opened)
+            .await
+            .expect("the call must return without waiting past the first chunk")
+    }
+
+    async fn next_item(body: &mut BodyStream) -> Option<Result<Bytes>> {
+        tokio::time::timeout(GATE_TIMEOUT, body.next())
+            .await
+            .expect("a delivered frame must be readable before the source ends")
+    }
+
+    async fn collect_body(mut body: BodyStream) -> Result<Vec<u8>> {
+        let mut collected = Vec::new();
+        while let Some(chunk) = next_item(&mut body).await {
+            collected.extend_from_slice(&chunk?);
+        }
+        Ok(collected)
+    }
+
+    fn assert_gate_error(result: Result<(StatusCode, BodyStream)>, code: Code, via: Via) {
+        match result {
+            Err(Error::Coded(actual, _)) if actual == code => {}
+            Err(err) => panic!("{via:?}: expected {code:?}, got {err:?}"),
+            Ok((status, _)) => panic!("{via:?}: expected {code:?}, got a {status} response"),
+        }
+    }
+
+    #[tokio::test]
+    async fn first_chunk_gate_rejects_a_forged_success_whose_frame_does_not_authenticate() {
+        for via in VIAS {
+            let client = client_with_scripted_reply(|_| ScriptedReply {
+                status: 200,
+                parts: vec![garbage_frame()],
+                hold: None,
+            })
+            .await;
+            assert_gate_error(open_via(&client, via).await, Code::AeadDecryptFailed, via);
+            assert!(client.get_session_recovery_token().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn first_chunk_gate_rejects_a_forged_success_with_an_empty_body() {
+        for via in VIAS {
+            let client = client_with_scripted_reply(|_| ScriptedReply {
+                status: 200,
+                parts: Vec::new(),
+                hold: None,
+            })
+            .await;
+            assert_gate_error(open_via(&client, via).await, Code::FramingTruncated, via);
+            assert!(client.get_session_recovery_token().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn first_chunk_gate_still_rejects_a_204_that_carries_a_nonce() {
+        for via in VIAS {
+            let client = client_with_scripted_reply(|_| ScriptedReply {
+                status: 204,
+                parts: Vec::new(),
+                hold: None,
+            })
+            .await;
+            assert_gate_error(open_via(&client, via).await, Code::FramingTruncated, via);
+        }
+    }
+
+    #[tokio::test]
+    async fn first_chunk_gate_returns_a_sealed_error_status_with_an_empty_body() {
+        for via in VIAS {
+            let client = client_with_scripted_reply(|_| ScriptedReply {
+                status: 400,
+                parts: Vec::new(),
+                hold: None,
+            })
+            .await;
+            let (status, body) = open_via(&client, via).await.unwrap();
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{via:?}");
+            assert!(collect_body(body).await.unwrap().is_empty(), "{via:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn first_chunk_gate_rejects_a_sealed_error_status_whose_frame_does_not_authenticate() {
+        for via in VIAS {
+            let client = client_with_scripted_reply(|_| ScriptedReply {
+                status: 400,
+                parts: vec![garbage_frame()],
+                hold: None,
+            })
+            .await;
+            assert_gate_error(open_via(&client, via).await, Code::AeadDecryptFailed, via);
+        }
+    }
+
+    #[tokio::test]
+    async fn first_chunk_gate_releases_on_a_chunk_sealing_an_empty_plaintext() {
+        for via in VIAS {
+            let hold = Arc::new(tokio::sync::Notify::new());
+            let server_hold = Arc::clone(&hold);
+            let client = client_with_scripted_reply(move |key_material| ScriptedReply {
+                status: 200,
+                parts: vec![
+                    sealed_frame(key_material, 0, b""),
+                    sealed_frame(key_material, 1, b"rest"),
+                ],
+                hold: Some(Arc::clone(&server_hold)),
+            })
+            .await;
+
+            // The server holds the second frame until notified, so returning
+            // here shows that the empty first chunk released the response.
+            let (status, body) = open_via(&client, via).await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{via:?}");
+            hold.notify_one();
+            assert_eq!(collect_body(body).await.unwrap(), b"rest", "{via:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn first_chunk_gate_keeps_later_frames_incremental_and_failing_at_read_time() {
+        for via in VIAS {
+            let hold = Arc::new(tokio::sync::Notify::new());
+            let server_hold = Arc::clone(&hold);
+            let client = client_with_scripted_reply(move |key_material| {
+                let mut corrupt = sealed_frame(key_material, 1, b"second");
+                *corrupt.last_mut().unwrap() ^= 1;
+                ScriptedReply {
+                    status: 200,
+                    parts: vec![sealed_frame(key_material, 0, b"first"), corrupt],
+                    hold: Some(Arc::clone(&server_hold)),
+                }
+            })
+            .await;
+
+            let (status, mut body) = open_via(&client, via).await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{via:?}");
+            // Delivered while the server still holds the next frame.
+            let first = next_item(&mut body).await.unwrap().unwrap();
+            assert_eq!(first, "first", "{via:?}");
+            hold.notify_one();
+            let err = next_item(&mut body).await.unwrap().unwrap_err();
+            match via {
+                Via::SendStream => assert!(
+                    matches!(err, Error::Coded(Code::AeadDecryptFailed, _)),
+                    "{via:?}: {err:?}"
+                ),
+                // reqwest wraps the body error; its source is the decrypt error.
+                Via::Execute => assert!(
+                    format!("{:?}", err).contains("AeadDecryptFailed"),
+                    "{via:?}: {err:?}"
+                ),
+            }
         }
     }
 }

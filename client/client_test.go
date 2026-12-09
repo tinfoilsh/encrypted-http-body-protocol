@@ -941,13 +941,18 @@ func TestTransportPublishesRecoveryTokenBeforeSending(t *testing.T) {
 	assert.Nil(t, transport.GetSessionRecoveryToken(), "a transport failure consumes it")
 }
 
+// twoFrameHandler answers in two frames, so that corrupting the last byte of
+// the body breaks the second frame and leaves the first one authentic.
+func twoFrameHandler(w http.ResponseWriter, r *http.Request) {
+	_, _ = io.ReadAll(r.Body)
+	_, _ = w.Write([]byte("encrypted "))
+	_, _ = w.Write([]byte("response"))
+}
+
 func TestTransportClearsRecoveryTokenAfterStreamFailure(t *testing.T) {
 	serverIdentity, err := identity.NewIdentity()
 	assert.NoError(t, err)
-	server := httptest.NewServer(serverIdentity.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
-		_, _ = w.Write([]byte("encrypted response"))
-	})))
+	server := httptest.NewServer(serverIdentity.Middleware()(http.HandlerFunc(twoFrameHandler)))
 	defer server.Close()
 
 	pubIdentity, err := identity.FromPublicKeyHex(serverIdentity.MarshalPublicKeyHex())
@@ -968,13 +973,36 @@ func TestTransportClearsRecoveryTokenAfterStreamFailure(t *testing.T) {
 	assert.Nil(t, transport.GetSessionRecoveryToken())
 }
 
-func TestOlderStreamFailurePreservesNewerRecoveryToken(t *testing.T) {
+// A first frame that fails to open fails the round trip itself: the response
+// never reaches the caller, and the token is consumed.
+func TestTransportFailsTheRoundTripWhenTheFirstFrameFails(t *testing.T) {
 	serverIdentity, err := identity.NewIdentity()
 	assert.NoError(t, err)
 	server := httptest.NewServer(serverIdentity.Middleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
 		_, _ = w.Write([]byte("encrypted response"))
 	})))
+	defer server.Close()
+
+	pubIdentity, err := identity.FromPublicKeyHex(serverIdentity.MarshalPublicKeyHex())
+	assert.NoError(t, err)
+	transport, err := NewTransportWithIdentity(pubIdentity, WithHTTPClient(&http.Client{
+		Transport: corruptingRoundTripper{inner: http.DefaultTransport},
+	}))
+	assert.NoError(t, err)
+
+	req, err := http.NewRequest("POST", server.URL, bytes.NewBufferString("request"))
+	assert.NoError(t, err)
+	resp, err := transport.RoundTrip(req)
+	assert.Nil(t, resp)
+	assert.Equal(t, protocol.AEADDecryptFailed, protocol.CodeOf(err))
+	assert.Nil(t, transport.GetSessionRecoveryToken())
+}
+
+func TestOlderStreamFailurePreservesNewerRecoveryToken(t *testing.T) {
+	serverIdentity, err := identity.NewIdentity()
+	assert.NoError(t, err)
+	server := httptest.NewServer(serverIdentity.Middleware()(http.HandlerFunc(twoFrameHandler)))
 	defer server.Close()
 
 	pubIdentity, err := identity.FromPublicKeyHex(serverIdentity.MarshalPublicKeyHex())
@@ -1268,15 +1296,24 @@ func TestTransportRequiresAnAuthenticatedFrameOnSuccess(t *testing.T) {
 		return transport.RoundTrip(req)
 	}
 
-	t.Run("an empty success with a made-up nonce fails when read", func(t *testing.T) {
+	t.Run("an empty success with a made-up nonce is refused", func(t *testing.T) {
 		resp, err := post(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(protocol.ResponseNonceHeader, madeUpNonce)
 			w.WriteHeader(http.StatusOK)
 		}))
-		assert.NoError(t, err)
-		defer resp.Body.Close()
-		_, err = io.ReadAll(resp.Body)
+		assert.Nil(t, resp)
 		assert.Equal(t, protocol.FramingTruncated, protocol.CodeOf(err))
+	})
+
+	t.Run("a success with a made-up nonce and a garbage frame is refused", func(t *testing.T) {
+		resp, err := post(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(protocol.ResponseNonceHeader, madeUpNonce)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte{0, 0, 0, 20})
+			_, _ = w.Write(bytes.Repeat([]byte{0x42}, 20))
+		}))
+		assert.Nil(t, resp)
+		assert.Equal(t, protocol.AEADDecryptFailed, protocol.CodeOf(err))
 	})
 
 	t.Run("a status that cannot carry a frame is refused", func(t *testing.T) {

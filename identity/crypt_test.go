@@ -643,14 +643,12 @@ func TestCorruptDataHandling(t *testing.T) {
 		rand.Read(fakeNonce)
 		fakeResp.Header.Set(protocol.ResponseNonceHeader, hex.EncodeToString(fakeNonce))
 
-		// Client tries to decrypt with wrong nonce
+		// Client tries to decrypt with wrong nonce: the first frame fails to
+		// open, so the response is refused before it is returned.
 		err = reqCtx.DecryptResponse(fakeResp)
-		require.NoError(t, err) // Setup succeeds
-
-		// Reading should fail
-		_, err = io.ReadAll(fakeResp.Body)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "decrypt")
+		assert.Equal(t, protocol.AEADDecryptFailed, protocol.CodeOf(err))
 	})
 }
 

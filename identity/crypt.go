@@ -599,6 +599,10 @@ func (i *Identity) EncryptRequestWithContext(req *http.Request) (*RequestContext
 //  1. Export a secret from the HPKE context using label "ehbp response"
 //  2. Read the response nonce from the Ehbp-Response-Nonce header
 //  3. Derive key and IV using HKDF with salt = requestEnc || responseNonce
+//
+// Like DecryptResponseWithToken, it returns only once the first chunk of the
+// body has authenticated, and returns that chunk's error otherwise; a 4xx or
+// 5xx response with an empty body returns without one.
 func (ctx *RequestContext) DecryptResponse(resp *http.Response) error {
 	if ctx == nil {
 		return protocol.Errorf(protocol.InvalidInput, "request context is nil")
@@ -645,6 +649,10 @@ func readChunk(r io.Reader, length uint32) ([]byte, error) {
 // DerivedStreamingDecryptReader decrypts response chunks using derived keys.
 // It emits each plaintext chunk as soon as the complete encrypted frame has
 // been authenticated and rejects truncated framing at end-of-stream.
+//
+// DecryptResponseWithToken reads the first chunk through the same parser
+// before it returns (see awaitFirstChunk), so a failure in that chunk is
+// returned by the call and only later chunks fail at read time.
 type DerivedStreamingDecryptReader struct {
 	reader      io.Reader
 	aead        *ResponseAEAD
@@ -660,67 +668,86 @@ type DerivedStreamingDecryptReader struct {
 
 // Read implements io.Reader, decrypting chunks as they are read.
 func (r *DerivedStreamingDecryptReader) Read(p []byte) (n int, err error) {
+	for len(r.buffer) == 0 {
+		if r.terminalErr != nil {
+			return 0, r.terminalErr
+		}
+		if r.eof {
+			return 0, io.EOF
+		}
+		// A chunk sealing an empty plaintext carries no data; keep reading.
+		if r.buffer, err = r.nextChunk(); err != nil {
+			return 0, err
+		}
+	}
+
+	// Return as much as fits, buffer the rest
+	n = copy(p, r.buffer)
+	r.buffer = r.buffer[n:]
+	return n, nil
+}
+
+// awaitFirstChunk reads until a chunk authenticates and buffers its
+// plaintext for Read. A body that ends cleanly first is accepted only when
+// requireFrame is unset. On failure the error is also recorded as terminal.
+func (r *DerivedStreamingDecryptReader) awaitFirstChunk() error {
+	plaintext, err := r.nextChunk()
+	if err == io.EOF {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	r.buffer = plaintext
+	return nil
+}
+
+// nextChunk parses the next LEN || CIPHERTEXT frame and returns its
+// authenticated plaintext, which may be empty. It returns io.EOF at a clean
+// end of the body and any other error is terminal: later calls repeat it.
+func (r *DerivedStreamingDecryptReader) nextChunk() ([]byte, error) {
 	if r.terminalErr != nil {
-		return 0, r.terminalErr
+		return nil, r.terminalErr
 	}
 	if r.eof {
-		return 0, io.EOF
+		return nil, io.EOF
 	}
-
-	// Return buffered data first
-	if len(r.buffer) > 0 {
-		n = copy(p, r.buffer)
-		r.buffer = r.buffer[n:]
-		return n, nil
-	}
-
 	for {
 		// Read chunk length (4 bytes)
-		chunkLenBytes := make([]byte, 4)
-		var bytesRead int
-		bytesRead, err = io.ReadFull(r.reader, chunkLenBytes)
+		var chunkLenBytes [4]byte
+		bytesRead, err := io.ReadFull(r.reader, chunkLenBytes[:])
 		if err != nil {
 			if err == io.EOF && bytesRead == 0 {
 				if r.requireFrame && !r.authenticated {
-					return 0, r.fail(protocol.Errorf(protocol.FramingTruncated, "response ended before any authenticated frame"))
+					return nil, r.fail(protocol.Errorf(protocol.FramingTruncated, "response ended before any authenticated frame"))
 				}
 				r.eof = true
-				return 0, io.EOF
+				return nil, io.EOF
 			}
-			return 0, r.fail(protocol.Errorf(protocol.FramingTruncated, "failed to read chunk length: %w", err))
+			return nil, r.fail(protocol.Errorf(protocol.FramingTruncated, "failed to read chunk length: %w", err))
 		}
 
-		chunkLen := binary.BigEndian.Uint32(chunkLenBytes)
+		chunkLen := binary.BigEndian.Uint32(chunkLenBytes[:])
 		if chunkLen == 0 {
 			continue
 		}
 		if chunkLen > maxChunkBytes {
-			return 0, r.fail(protocol.Errorf(protocol.ChunkTooLarge, "encrypted response chunk exceeds maximum allowed size"))
+			return nil, r.fail(protocol.Errorf(protocol.ChunkTooLarge, "encrypted response chunk exceeds maximum allowed size"))
 		}
 
 		// Read encrypted chunk
 		encryptedChunk, err := readChunk(r.reader, chunkLen)
 		if err != nil {
-			return 0, r.fail(protocol.Errorf(protocol.FramingTruncated, "failed to read encrypted chunk: %w", err))
+			return nil, r.fail(protocol.Errorf(protocol.FramingTruncated, "failed to read encrypted chunk: %w", err))
 		}
 
 		// Decrypt chunk (nonce is computed and sequence incremented automatically)
 		decryptedChunk, err := r.aead.Open(encryptedChunk, nil)
 		if err != nil {
-			return 0, r.fail(err)
+			return nil, r.fail(err)
 		}
 		r.authenticated = true
-		if len(decryptedChunk) == 0 {
-			continue
-		}
-
-		// Return as much as fits, buffer the rest
-		n = copy(p, decryptedChunk)
-		if n < len(decryptedChunk) {
-			r.buffer = decryptedChunk[n:]
-		}
-
-		return n, nil
+		return decryptedChunk, nil
 	}
 }
 

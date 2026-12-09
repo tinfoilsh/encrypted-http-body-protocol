@@ -98,6 +98,10 @@ class Transport internal constructor(
      * RoundTrip sends req, encrypting its body when present and decrypting the
      * response. Throws ProtocolError (coded), KeyConfigError on a 422 key
      * configuration problem, or OkHttp's IOException for transport failures.
+     * An encrypted response is returned only once the first frame of its body
+     * has authenticated (SPEC 5.3), so a failure in that frame, or a success
+     * response without one, is thrown here; failures in later frames are
+     * thrown by the body stream.
      */
     fun roundTrip(req: Request): Response {
         validateRequest(req)

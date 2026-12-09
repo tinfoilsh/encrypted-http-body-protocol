@@ -109,6 +109,16 @@ func main() {
 }
 ```
 
+For an encrypted response, `RoundTrip` (and so `http.Client.Do`) returns only
+after the first chunk of the body has authenticated, so a 1xx or 2xx response
+that carries no authenticated body never reaches the caller. If that chunk
+fails to decrypt, or a 1xx or 2xx response ends before any chunk, the call
+returns an error. A 4xx or 5xx response may carry an empty body, and one without
+`Ehbp-Response-Nonce` is passed through unauthenticated (SPEC 5.3); a 3xx is
+refused. A failure in a later chunk is returned when the response body is read.
+The status and headers are still not authenticated; see
+[SPEC.md, Section 7.5](SPEC.md#75-limitations).
+
 ## Limitations
 
 EHBP keeps a message body confidential from intermediaries and authenticates a response body as the server's answer. It does not protect the method, URL, headers or status, does not detect truncation at a chunk boundary or a request delivered twice, hides no message sizes, and has no forward secrecy. See [SPEC.md, Section 7.5](SPEC.md#75-limitations) before relying on it for more than that.

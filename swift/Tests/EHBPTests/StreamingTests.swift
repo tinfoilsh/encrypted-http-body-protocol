@@ -549,6 +549,63 @@ final class StreamingTests: XCTestCase {
         XCTAssertNil(repeatedEnd)
     }
 
+    /// The gate reads exactly the first frame, even one sealing an empty
+    /// plaintext, and the stream continues from the next frame in sequence.
+    func testPullDrivenResponseDecryptorGateReadsOnlyTheFirstFrame() async throws {
+        let keyMaterial = try deriveResponseKeys(
+            exportedSecret: Data(repeating: 0xAB, count: EHBPConstants.exportLength),
+            requestEnc: Data(repeating: 0xCD, count: EHBPConstants.requestEncLength),
+            responseNonce: Data(repeating: 0xEF, count: EHBPConstants.responseNonceLength)
+        )
+        for firstPlaintext in [Data(), Data("first".utf8)] {
+            let first = try framedChunk(keyMaterial: keyMaterial, sequence: 0, plaintext: firstPlaintext)
+            let second = try framedChunk(keyMaterial: keyMaterial, sequence: 1, plaintext: Data("second".utf8))
+            let source = CountingByteSource(bytes: Array(first + second))
+            let decryptor = PullDrivenResponseDecryptor(
+                iterator: source.makeIterator(),
+                decryptor: ResponseDecryptor(keyMaterial: keyMaterial)
+            )
+
+            try await decryptor.awaitFirstChunk()
+            XCTAssertEqual(source.bytesRead, first.count)
+
+            var yielded = [Data]()
+            while let chunk = try await decryptor.next() { yielded.append(chunk) }
+            XCTAssertEqual(yielded, (firstPlaintext.isEmpty ? [] : [firstPlaintext]) + [Data("second".utf8)])
+        }
+    }
+
+    func testPullDrivenResponseDecryptorGateRefusesABodyWithNoChunk() async throws {
+        let keyMaterial = try deriveResponseKeys(
+            exportedSecret: Data(repeating: 0xAB, count: EHBPConstants.exportLength),
+            requestEnc: Data(repeating: 0xCD, count: EHBPConstants.requestEncLength),
+            responseNonce: Data(repeating: 0xEF, count: EHBPConstants.responseNonceLength)
+        )
+        let required = PullDrivenResponseDecryptor(
+            iterator: CountingByteSource(bytes: []).makeIterator(),
+            decryptor: ResponseDecryptor(keyMaterial: keyMaterial)
+        )
+        do {
+            try await required.awaitFirstChunk()
+            XCTFail("expected a body with no chunk to be refused")
+        } catch let error as EHBPError {
+            XCTAssertEqual(error.code, .framingTruncated)
+        }
+
+        var optional = ResponseDecryptor(keyMaterial: keyMaterial)
+        optional.requiresFrame = false
+        let completed = expectation(description: "empty error body completes at the gate")
+        let errorBody = PullDrivenResponseDecryptor(
+            iterator: CountingByteSource(bytes: []).makeIterator(),
+            decryptor: optional,
+            onComplete: { completed.fulfill() }
+        )
+        try await errorBody.awaitFirstChunk()
+        await fulfillment(of: [completed], timeout: 1)
+        let end = try await errorBody.next()
+        XCTAssertNil(end)
+    }
+
     func testResponseDecryptorEnforcesSizeAndSequenceLimits() throws {
         let keyMaterial = try deriveResponseKeys(
             exportedSecret: Data(repeating: 0xAB, count: EHBPConstants.exportLength),

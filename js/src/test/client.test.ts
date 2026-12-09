@@ -625,11 +625,11 @@ describe('Transport', () => {
       for (const body of [new Uint8Array(0), new Uint8Array(8)]) {
         globalThis.fetch = (async (): Promise<Response> =>
           new Response(toArrayBuffer(body), { status: 200, headers: { [PROTOCOL.RESPONSE_NONCE_HEADER]: madeUpNonce } })) as typeof fetch;
-        const response = await transport.post('https://server.test/secure', 'hello');
-        await assert.rejects(() => response.arrayBuffer(), (err: unknown) => {
+        await assert.rejects(() => transport.post('https://server.test/secure', 'hello'), (err: unknown) => {
           assert(err instanceof FramingTruncatedError);
           return true;
         });
+        assert.throws(() => transport.getSessionRecoveryToken(), /No session recovery token available/);
       }
 
       // An authenticated error may be empty; only success needs a chunk.
@@ -718,9 +718,10 @@ describe('Transport', () => {
       const request = input instanceof Request ? input : new Request(input);
       const encrypted = await buildEncryptedResponse(request, serverIdentity);
       const body = new Uint8Array(await encrypted.arrayBuffer());
+      // The whole frame arrives, but the source never reaches EOF.
       return new Response(new ReadableStream<Uint8Array>({
         start(controller) {
-          controller.enqueue(body.slice(0, body.length - 1));
+          controller.enqueue(body);
         },
       }), {
         status: encrypted.status,

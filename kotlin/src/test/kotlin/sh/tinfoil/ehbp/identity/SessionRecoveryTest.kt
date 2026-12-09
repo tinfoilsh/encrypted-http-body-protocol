@@ -21,11 +21,18 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.SequenceInputStream
 import java.nio.ByteBuffer
+import java.security.SecureRandom
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import okio.Pipe
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.assertFalse
 
 fun streamBody(stream: InputStream): ResponseBody = object : ResponseBody() {
     private val src = stream.source().buffer()
@@ -98,16 +105,18 @@ class SessionRecoveryTest {
         }.code)
     }
 
+    /** One read: the plaintext of the next frame (okio's readNBytes would read ahead into the following frame). */
+    private fun readFrame(body: InputStream) = ByteArray(64).let { String(it, 0, body.read(it)) }
+
     private fun aead() = deriveResponseKeys(token.exportedSecret, token.requestEnc, hex(nonceHex)).newResponseAEAD()
     private fun decrypt(framed: ByteArray) = decryptResponseWithToken(response(ByteArrayInputStream(framed), ResponseNonceHeader to nonceHex), token).body!!.byteStream()
 
     @Test
     fun successRequiresAnAuthenticatedFrame() {
         for (status in listOf(101, 200)) {
-            val resp = response(ByteArrayInputStream(ByteArray(8)), ResponseNonceHeader to nonceHex, status = status)
-            val body = decryptResponseWithToken(resp, token).body!!.byteStream()
-            repeat(2) {
-                assertEquals(Code.FramingTruncated, assertFailsWith<ProtocolError> { body.read() }.code)
+            for (framed in listOf(ByteArray(0), ByteArray(8))) {
+                val resp = response(ByteArrayInputStream(framed), ResponseNonceHeader to nonceHex, status = status)
+                assertEquals(Code.FramingTruncated, assertFailsWith<ProtocolError> { decryptResponseWithToken(resp, token) }.code)
             }
         }
         for (status in listOf(204, 205)) {
@@ -132,21 +141,27 @@ class SessionRecoveryTest {
     fun rejectsTruncatedFraming() {
         val framed = sealFrames(aead(), "hello".toByteArray())
         for (cut in listOf(1, 2, 3, framed.size - 1)) {
-            val body = decrypt(framed.copyOf(cut))
-            val e = assertFailsWith<ProtocolError> { body.readBytes() }
-            assertEquals(Code.FramingTruncated, e.code, "cut=$cut")
+            // A cut inside the first frame fails before the response is returned.
+            assertEquals(Code.FramingTruncated, assertFailsWith<ProtocolError> { decrypt(framed.copyOf(cut)) }.code, "cut=$cut")
+            // A cut inside a later frame fails at read time, and the failure is terminal.
+            val second = sealFrames(aead().also { it.seq = 1u }, "world".toByteArray())
+            val body = decrypt(framed + second.copyOf(cut))
+            assertEquals("hello", readFrame(body))
+            assertEquals(Code.FramingTruncated, assertFailsWith<ProtocolError> { body.read() }.code, "cut=$cut")
             assertEquals(Code.FramingTruncated, assertFailsWith<ProtocolError> { body.read() }.code, "terminal")
         }
     }
 
     @Test
     fun rejectsOversizedChunkBeforeReading() {
-        val body = decrypt(ByteBuffer.allocate(4).putInt((64 shl 20) + 1).array())
-        assertEquals(Code.ChunkTooLarge, assertFailsWith<ProtocolError> { body.read() }.code)
-        val wrapped = decrypt(byteArrayOf(-1, -1, -1, -1)) // 0xFFFFFFFF: negative as a signed Int
-        assertEquals(Code.ChunkTooLarge, assertFailsWith<ProtocolError> { wrapped.read() }.code)
-        val max = decrypt(ByteBuffer.allocate(4).putInt(64 shl 20).array() + ByteArray(16))
-        assertEquals(Code.FramingTruncated, assertFailsWith<ProtocolError> { max.read() }.code)
+        assertEquals(Code.ChunkTooLarge, assertFailsWith<ProtocolError> { decrypt(ByteBuffer.allocate(4).putInt((64 shl 20) + 1).array()) }.code)
+        // 0xFFFFFFFF: negative as a signed Int
+        assertEquals(Code.ChunkTooLarge, assertFailsWith<ProtocolError> { decrypt(byteArrayOf(-1, -1, -1, -1)) }.code)
+        assertEquals(Code.FramingTruncated, assertFailsWith<ProtocolError> { decrypt(ByteBuffer.allocate(4).putInt(64 shl 20).array() + ByteArray(16)) }.code)
+        // After the first frame, an oversized length fails at read time.
+        val later = decrypt(sealFrames(aead(), "ok".toByteArray()) + byteArrayOf(-1, -1, -1, -1))
+        assertEquals("ok", readFrame(later))
+        assertEquals(Code.ChunkTooLarge, assertFailsWith<ProtocolError> { later.read() }.code)
     }
 
     @Test
@@ -173,8 +188,152 @@ class SessionRecoveryTest {
         val a = aead()
         val f0 = frame(a.seal("zero".toByteArray()))
         val f1 = frame(a.seal("one".toByteArray()))
-        assertEquals(Code.AEADDecryptFailed, assertFailsWith<ProtocolError> { decrypt(f0 + f0).readBytes() }.code)
-        assertEquals(Code.AEADDecryptFailed, assertFailsWith<ProtocolError> { decrypt(f1 + f0).readBytes() }.code)
+        val replayed = decrypt(f0 + f0)
+        assertEquals(Code.AEADDecryptFailed, assertFailsWith<ProtocolError> { replayed.readBytes() }.code)
+        assertEquals(Code.AEADDecryptFailed, assertFailsWith<ProtocolError> { decrypt(f1 + f0) }.code)
+    }
+
+
+    // First-frame gate (SPEC 5.3): no status, headers or body reach the caller
+    // until a frame has authenticated.
+
+    /** An InputStream that records whether it was closed. */
+    private class Tracked(bytes: ByteArray) : ByteArrayInputStream(bytes) {
+        var closed = false
+        override fun close() { closed = true; super.close() }
+    }
+
+    private fun randomNonce() = ByteArray(32).also { SecureRandom().nextBytes(it) }.toHex()
+
+    @Test
+    fun forgedSuccessWithGarbageFrameFailsBeforeReturning() {
+        val garbage = frame(ByteArray(32).also { SecureRandom().nextBytes(it) })
+        val src = Tracked(garbage)
+        val e = assertFailsWith<ProtocolError> {
+            decryptResponseWithToken(response(src, ResponseNonceHeader to randomNonce()), token)
+        }
+        assertEquals(Code.AEADDecryptFailed, e.code)
+        assertTrue(src.closed, "a first-frame failure closes the upstream body")
+    }
+
+    @Test
+    fun forgedSuccessWithEmptyBodyFailsBeforeReturning() {
+        val src = Tracked(ByteArray(0))
+        val e = assertFailsWith<ProtocolError> {
+            decryptResponseWithToken(response(src, ResponseNonceHeader to randomNonce()), token)
+        }
+        assertEquals(Code.FramingTruncated, e.code)
+        assertTrue(src.closed, "a body without a frame is closed")
+    }
+
+    @Test
+    fun noContentWithNonceStillFails() {
+        val resp = response(ByteArrayInputStream(ByteArray(0)), ResponseNonceHeader to randomNonce(), status = 204)
+        assertEquals(Code.FramingTruncated, assertFailsWith<ProtocolError> { decryptResponseWithToken(resp, token) }.code)
+    }
+
+    @Test
+    fun sealedErrorWithEmptyBodySucceeds() {
+        for (status in listOf(404, 503)) {
+            val resp = decryptResponseWithToken(response(ByteArrayInputStream(ByteArray(0)), ResponseNonceHeader to nonceHex, status = status), token)
+            resp.use {
+                assertEquals(status, it.code)
+                assertEquals(-1, it.body!!.byteStream().read())
+            }
+        }
+    }
+
+    @Test
+    fun sealedErrorWhoseFrameFailsFailsBeforeReturning() {
+        val cases = mapOf(
+            Code.AEADDecryptFailed to frame(ByteArray(32)),
+            Code.FramingTruncated to ByteArray(3),
+            Code.ChunkTooLarge to byteArrayOf(-1, -1, -1, -1),
+        )
+        for ((code, framed) in cases) {
+            val src = Tracked(framed)
+            val e = assertFailsWith<ProtocolError> {
+                decryptResponseWithToken(response(src, ResponseNonceHeader to nonceHex, status = 500), token)
+            }
+            assertEquals(code, e.code)
+            assertTrue(src.closed)
+        }
+    }
+
+    @Test
+    fun firstFrameFailureClosesUpstreamForEveryCause() {
+        val cases = mapOf(
+            Code.AEADDecryptFailed to frame(ByteArray(17)),
+            Code.FramingTruncated to sealFrames(aead(), "hello".toByteArray()).let { it.copyOf(it.size - 1) },
+            Code.ChunkTooLarge to ByteBuffer.allocate(4).putInt((64 shl 20) + 1).array(),
+        )
+        for ((code, framed) in cases) {
+            val src = Tracked(framed)
+            assertEquals(code, assertFailsWith<ProtocolError> {
+                decryptResponseWithToken(response(src, ResponseNonceHeader to nonceHex), token)
+            }.code)
+            assertTrue(src.closed, "$code")
+        }
+        // A read error before the first frame is FRAMING_TRUNCATED and closes the source too.
+        var closed = false
+        val failing = object : InputStream() {
+            override fun read(): Int = throw IOException("connection reset")
+            override fun close() { closed = true }
+        }
+        assertEquals(Code.FramingTruncated, assertFailsWith<ProtocolError> {
+            decryptResponseWithToken(response(failing, ResponseNonceHeader to nonceHex), token)
+        }.code)
+        assertTrue(closed)
+    }
+
+    @Test
+    fun emptyFirstFrameReleasesTheResponseWhileTheNextIsHeldBack() {
+        val a = aead()
+        val pipe = Pipe(1L shl 20)
+        val sink = pipe.sink.buffer()
+        val exec = Executors.newSingleThreadExecutor()
+        try {
+            sink.write(frame(a.seal(ByteArray(0)))).flush()
+            // The source stays open: decryption must return on the first frame alone.
+            val resp = exec.submit<Response> {
+                decryptResponseWithToken(response(pipe.source.buffer().inputStream(), ResponseNonceHeader to nonceHex), token)
+            }.get(5, TimeUnit.SECONDS)
+            assertEquals(200, resp.code)
+            val body = resp.body!!.byteStream()
+            val buf = ByteArray(64)
+
+            // Nothing more has arrived, so a read blocks.
+            val pending = exec.submit<Int> { body.read(buf) }
+            assertFailsWith<TimeoutException> { pending.get(200, TimeUnit.MILLISECONDS) }
+            assertFalse(pending.isDone)
+
+            // The next frame is delivered as soon as it arrives, before EOF (sequence 1 follows the gate's 0).
+            sink.write(frame(a.seal("second".toByteArray()))).flush()
+            assertEquals("second", String(buf, 0, pending.get(5, TimeUnit.SECONDS)))
+
+            sink.write(frame(a.seal("third".toByteArray()))).flush()
+            assertEquals("third", String(buf, 0, exec.submit<Int> { body.read(buf) }.get(5, TimeUnit.SECONDS)))
+
+            sink.close()
+            assertEquals(-1, exec.submit<Int> { body.read(buf) }.get(5, TimeUnit.SECONDS))
+        } finally {
+            exec.shutdownNow()
+        }
+    }
+
+    @Test
+    fun laterCorruptFrameFailsAtReadTime() {
+        val a = aead()
+        val good = sealFrames(a, "one".toByteArray(), "two".toByteArray())
+        val bad = frame(a.seal("three".toByteArray())).also { it[it.size - 1] = (it[it.size - 1].toInt() xor 1).toByte() }
+        val src = Tracked(good + bad)
+        val body = decryptResponseWithToken(response(src, ResponseNonceHeader to nonceHex), token).body!!
+        val stream = body.byteStream()
+        assertEquals("one", readFrame(stream))
+        assertEquals("two", readFrame(stream))
+        assertEquals(Code.AEADDecryptFailed, assertFailsWith<ProtocolError> { stream.read() }.code)
+        body.close()
+        assertTrue(src.closed)
     }
 
     @Test

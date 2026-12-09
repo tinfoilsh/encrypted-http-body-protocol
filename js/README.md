@@ -85,6 +85,15 @@ const transport = await createTransport('https://example.com');
 
 General-purpose method supporting all fetch options.
 
+For an encrypted response, the promise resolves only after the first chunk of
+the body has authenticated, so a 1xx or 2xx response that carries no
+authenticated body never reaches the caller. If that chunk fails to decrypt, or
+a 1xx or 2xx response ends before any chunk, the promise rejects. A 4xx or 5xx
+response may carry an empty body, and one without `Ehbp-Response-Nonce` is
+passed through unauthenticated (SPEC 5.3); a 3xx is refused. A failure in a
+later chunk errors the response body stream. The status and headers are still
+not authenticated; see [SPEC.md, Section 7.5](../SPEC.md#75-limitations).
+
 ```javascript
 const response = await transport.request('/api/data', {
   method: 'POST',

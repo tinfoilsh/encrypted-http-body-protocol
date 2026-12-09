@@ -78,8 +78,21 @@ func ExtractSessionRecoveryToken(ctx *RequestContext) (*SessionRecoveryToken, er
 
 // DecryptResponseWithToken replaces an HTTP response body with an incremental
 // authenticated plaintext stream using only a SessionRecoveryToken (no live
-// HPKE context required). Plaintext frames become readable before the encrypted
-// body reaches EOF. Closing the replacement body closes the original body.
+// HPKE context required).
+//
+// It returns only once the first chunk of the encrypted body has
+// authenticated (SPEC 5.3); a chunk sealing an empty plaintext counts. Until
+// then the response must not reach the application, so a 1xx or 2xx response
+// that carries no authenticated chunk is never handed back as decrypted (its
+// status and headers themselves stay unauthenticated; SPEC 7.5). If that first chunk
+// fails to open, is too large or is cut short, if a 1xx or 2xx response ends
+// before any chunk, or if reading the body fails first, DecryptResponseWithToken
+// closes the original body and returns the error that a read would otherwise
+// have returned. A 4xx or 5xx response may still carry an empty body.
+//
+// After that, plaintext frames become readable before the encrypted body
+// reaches EOF, and a failure in a later frame is returned by Read. Closing the
+// replacement body closes the original body.
 func DecryptResponseWithToken(resp *http.Response, token *SessionRecoveryToken) error {
 	if token == nil {
 		return protocol.Errorf(protocol.InvalidInput, "session recovery token is nil")
@@ -121,13 +134,24 @@ func DecryptResponseWithToken(resp *http.Response, token *SessionRecoveryToken) 
 		return protocol.Errorf(protocol.FramingTruncated, "status %d cannot carry an authenticated frame", resp.StatusCode)
 	}
 
-	resp.Body = &DerivedStreamingDecryptReader{
+	if resp.Body == nil {
+		// A hand-built response may leave Body nil; read it as empty.
+		resp.Body = http.NoBody
+	}
+	decrypted := &DerivedStreamingDecryptReader{
 		reader:       resp.Body,
 		aead:         aead,
-		buffer:       nil,
-		eof:          false,
 		requireFrame: success,
 	}
+	// Hold the response back until a chunk authenticates (SPEC 5.3): before
+	// that, an on-path attacker could have forged the status and headers, and
+	// a caller acting on them without reading the body would never learn.
+	if err := decrypted.awaitFirstChunk(); err != nil {
+		resp.Body.Close()
+		return err
+	}
+
+	resp.Body = decrypted
 	resp.ContentLength = -1
 	// Any Content-Length header describes the encrypted body, not the
 	// decrypted stream. Consumers that forward the response headers verbatim
