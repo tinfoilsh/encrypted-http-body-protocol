@@ -601,7 +601,8 @@ func (i *Identity) EncryptRequestWithContext(req *http.Request) (*RequestContext
 //  3. Derive key and IV using HKDF with salt = requestEnc || responseNonce
 //
 // Like DecryptResponseWithToken, it returns only once the first chunk of the
-// body has authenticated, and returns that chunk's error otherwise.
+// body has authenticated, and returns that chunk's error otherwise; a 4xx or
+// 5xx response with an empty body returns without one.
 func (ctx *RequestContext) DecryptResponse(resp *http.Response) error {
 	if ctx == nil {
 		return protocol.Errorf(protocol.InvalidInput, "request context is nil")

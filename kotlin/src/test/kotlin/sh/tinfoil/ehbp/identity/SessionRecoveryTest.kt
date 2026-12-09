@@ -245,12 +245,17 @@ class SessionRecoveryTest {
 
     @Test
     fun sealedErrorWhoseFrameFailsFailsBeforeReturning() {
-        for (framed in listOf(frame(ByteArray(32)), ByteArray(3), byteArrayOf(-1, -1, -1, -1))) {
+        val cases = mapOf(
+            Code.AEADDecryptFailed to frame(ByteArray(32)),
+            Code.FramingTruncated to ByteArray(3),
+            Code.ChunkTooLarge to byteArrayOf(-1, -1, -1, -1),
+        )
+        for ((code, framed) in cases) {
             val src = Tracked(framed)
             val e = assertFailsWith<ProtocolError> {
                 decryptResponseWithToken(response(src, ResponseNonceHeader to nonceHex, status = 500), token)
             }
-            assertTrue(e.code in setOf(Code.AEADDecryptFailed, Code.FramingTruncated, Code.ChunkTooLarge), "${e.code}")
+            assertEquals(code, e.code)
             assertTrue(src.closed)
         }
     }

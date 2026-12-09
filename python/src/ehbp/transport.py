@@ -10,8 +10,10 @@ wrapping an existing inner transport::
 Request bodies are sealed to the server's HPKE public key; bodyless requests
 pass through unchanged. An encrypted response is returned only once the first
 chunk of its body has authenticated (SPEC Section 5.3): the transport reads
-from the inner response until then, so a response that carries no
-authenticated chunk never reaches the caller, even with ``stream=True``. The
+from the inner response until then, so a 1xx or 2xx response that carries no
+authenticated chunk never reaches the caller, even with ``stream=True``. A 4xx
+or 5xx response may carry an empty body, and one without
+``Ehbp-Response-Nonce`` is passed through unauthenticated (SPEC 5.3). The
 rest of the body is decrypted as it is read, so server-sent event streams work
 without buffering, and a failure in a later chunk is raised while reading.
 """

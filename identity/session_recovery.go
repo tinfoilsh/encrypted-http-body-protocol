@@ -82,9 +82,9 @@ func ExtractSessionRecoveryToken(ctx *RequestContext) (*SessionRecoveryToken, er
 //
 // It returns only once the first chunk of the encrypted body has
 // authenticated (SPEC 5.3); a chunk sealing an empty plaintext counts. Until
-// then the response must not reach the application, so a response that
-// carries no authenticated chunk is never handed back as decrypted (its status
-// and headers themselves stay unauthenticated; SPEC 7.5). If that first chunk
+// then the response must not reach the application, so a 1xx or 2xx response
+// that carries no authenticated chunk is never handed back as decrypted (its
+// status and headers themselves stay unauthenticated; SPEC 7.5). If that first chunk
 // fails to open, is too large or is cut short, if a 1xx or 2xx response ends
 // before any chunk, or if reading the body fails first, DecryptResponseWithToken
 // closes the original body and returns the error that a read would otherwise

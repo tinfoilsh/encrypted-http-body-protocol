@@ -83,9 +83,9 @@ fun extractSessionRecoveryToken(ctx: RequestContext): SessionRecoveryToken {
  *
  * It returns only once the first frame of the body has authenticated (SPEC
  * 5.3); a frame sealing an empty plaintext counts. Until then the caller sees
- * neither the status, the headers nor the body, so a response that carries no
- * authenticated frame is never returned (the status and headers themselves
- * stay unauthenticated; SPEC 7.5). A first frame that fails to open
+ * neither the status, the headers nor the body, so a 1xx or 2xx response that
+ * carries no authenticated frame is never returned (the status and headers
+ * themselves stay unauthenticated; SPEC 7.5). A first frame that fails to open
  * (AEAD_DECRYPT_FAILED, CHUNK_TOO_LARGE, FRAMING_TRUNCATED), or a status below
  * 400 whose body ends before any frame (FRAMING_TRUNCATED), throws here and
  * closes the original body. An error status may still carry an empty body.
