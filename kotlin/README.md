@@ -15,7 +15,7 @@ Go and Swift and needs no separate publish step.
 
 ```kotlin
 repositories { maven("https://jitpack.io") }
-dependencies { implementation("com.github.tinfoilsh:encrypted-http-body-protocol:v0.7.2") }
+dependencies { implementation("com.github.tinfoilsh:encrypted-http-body-protocol:v0.8.0") }
 ```
 
 The Kotlin client first ships in `v0.7.0`; earlier tags predate it.

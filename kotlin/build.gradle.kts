@@ -22,7 +22,7 @@ plugins {
 // (com.github.tinfoilsh), so this group only
 // matters for a future Maven Central publication and must not be the JitPack one.
 group = "sh.tinfoil"
-version = "0.7.2"
+version = "0.8.0"
 
 repositories { mavenCentral() }
 
