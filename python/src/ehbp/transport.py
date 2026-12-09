@@ -115,7 +115,7 @@ class _DecryptingByteStream(httpx.SyncByteStream):
     ``frames`` one chunk at a time."""
 
     def __init__(
-        self, response: httpx.Response, frames: FrameReader, first: Optional[bytes]
+        self, response: httpx.Response, frames: FrameReader, first: bytes | None
     ) -> None:
         self._response = response
         self._frames = frames
@@ -140,7 +140,7 @@ class _AsyncDecryptingByteStream(httpx.AsyncByteStream):
     """The asynchronous form of :class:`_DecryptingByteStream`."""
 
     def __init__(
-        self, response: httpx.Response, frames: AsyncFrameReader, first: Optional[bytes]
+        self, response: httpx.Response, frames: AsyncFrameReader, first: bytes | None
     ) -> None:
         self._response = response
         self._frames = frames

@@ -19,7 +19,6 @@ from __future__ import annotations
 import struct
 from collections.abc import AsyncIterable, Iterable
 from dataclasses import dataclass
-from typing import Optional
 
 from cryptography.hazmat.primitives import hashes, hmac
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -184,7 +183,7 @@ class FrameDecryptor:
         """Buffer encrypted bytes without opening any frame."""
         self._buffer += data
 
-    def pop(self) -> Optional[bytes]:
+    def pop(self) -> bytes | None:
         """Open the next complete buffered frame.
 
         Returns its plaintext, which is empty for a chunk that sealed no data,
@@ -232,7 +231,7 @@ class FrameReader:
         self._source = iter(source)
         self._decryptor = decryptor
 
-    def next(self) -> Optional[bytes]:
+    def next(self) -> bytes | None:
         """Return the plaintext of the next authenticated chunk, possibly empty.
 
         Returns ``None`` at a clean end of the body. Raises on a framing, size,
@@ -257,7 +256,7 @@ class AsyncFrameReader:
         self._source = source.__aiter__()
         self._decryptor = decryptor
 
-    async def next(self) -> Optional[bytes]:
+    async def next(self) -> bytes | None:
         """As :meth:`FrameReader.next`."""
         while True:
             plaintext = self._decryptor.pop()

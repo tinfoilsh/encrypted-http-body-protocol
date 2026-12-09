@@ -10,9 +10,8 @@ lazily, with response bodies scripted frame by frame.
 import asyncio
 import os
 import threading
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
-from typing import Callable, Union
 
 import httpx
 import pytest
@@ -28,8 +27,8 @@ URL = "https://server.example/v1/echo"
 # instead of hanging.
 DEADLINE = 5.0
 
-SyncPart = Union[bytes, threading.Event]
-AsyncPart = Union[bytes, asyncio.Event]
+SyncPart = bytes | threading.Event
+AsyncPart = bytes | asyncio.Event
 
 
 def sealed(km: ResponseKeyMaterial, seq: int, plaintext: bytes) -> bytes:
@@ -70,7 +69,7 @@ class AsyncScriptedStream(httpx.AsyncByteStream):
             if isinstance(part, asyncio.Event):
                 try:
                     await asyncio.wait_for(part.wait(), DEADLINE)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     raise AssertionError("a held-back frame was never released") from None
                 continue
             yield part

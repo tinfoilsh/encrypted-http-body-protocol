@@ -392,7 +392,7 @@ class Client:
     def _decrypt_stream(
         self,
         frames: FrameReader,
-        first: Optional[bytes],
+        first: bytes | None,
         generation: int,
     ) -> Iterator[bytes]:
         """The decrypted body: ``first`` is the plaintext of the chunk that
@@ -401,7 +401,7 @@ class Client:
         if first is None:
             return
         try:
-            plaintext: Optional[bytes] = first
+            plaintext: bytes | None = first
             while plaintext is not None:
                 # A chunk sealing an empty plaintext carries no data.
                 if plaintext:
