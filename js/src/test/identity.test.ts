@@ -4,6 +4,29 @@ import { Identity } from '../identity.js';
 import { UnsupportedSuiteError, InvalidKeyConfigError } from '../errors.js';
 
 describe('Identity', () => {
+  it('prefers MLKEM768-X25519 over X25519 regardless of config order (SPEC 3.2)', async () => {
+    const x25519 = await Identity.generate();
+    const hybrid = await Identity.generate(0x647a);
+    const hybridPk = await hybrid.getPublicKeyHex();
+    assert.strictEqual(hybridPk.length, 2 * 1216);
+    const cat = (a: Uint8Array, b: Uint8Array) => new Uint8Array([...a, ...b]);
+    const x = await x25519.marshalConfig();
+    const h = await hybrid.marshalConfig();
+    assert.strictEqual(h[1] << 8 | h[2], 0x647a);
+    for (const data of [cat(x, h), cat(h, x), h]) {
+      const chosen = await Identity.unmarshalPublicConfig(data);
+      assert.strictEqual(await chosen.getPublicKeyHex(), hybridPk);
+      assert.strictEqual(chosen.kemId, 0x647a);
+    }
+    // a supported config followed by an unknown KEM: parsing stops, the first is used
+    const unknown = new Uint8Array([0, 0x00, 0x10, ...new Uint8Array(65)]);
+    assert.strictEqual(await (await Identity.unmarshalPublicConfig(cat(x, unknown))).getPublicKeyHex(), await x25519.getPublicKeyHex());
+    await assert.rejects(Identity.unmarshalPublicConfig(cat(unknown, x)), UnsupportedSuiteError);
+    // an out-of-range ML-KEM coefficient is not a valid key
+    const bad = new Uint8Array(h); bad.fill(0xff, 3, 3 + 1216);
+    await assert.rejects(Identity.unmarshalPublicConfig(bad), InvalidKeyConfigError);
+  });
+
   it('should generate a new identity', async () => {
     const identity = await Identity.generate();
     

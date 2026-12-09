@@ -90,7 +90,7 @@ class EhbpTestServer(
             return
         }
         val enc = hex(encHex)
-        val recipient = newHpke().setupBaseR(enc, identity.privateKey(), HPKERequestInfo.toByteArray())
+        val recipient = newHpke(identity.kem()).setupBaseR(enc, identity.privateKey(), HPKERequestInfo.toByteArray())
         val plaintext = openFrames(recipient, ex.requestBody)
         val (status, body) = handler(ex, plaintext)
 

@@ -171,7 +171,7 @@ internal fun Identity.encryptRequestWithContext(req: Request, length: Long): Pai
     }
 
     val sender = try {
-        newHpke().setupBaseS(publicKey(), HPKERequestInfo.toByteArray())
+        newHpke(kem()).setupBaseS(publicKey(), HPKERequestInfo.toByteArray())
     } catch (e: Exception) {
         throw ProtocolError(Code.HPKESetupFailed, "failed to setup encryption", e)
     }

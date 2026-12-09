@@ -750,7 +750,7 @@ func TestTransportGetSessionRecoveryToken(t *testing.T) {
 		token := transport.GetSessionRecoveryToken()
 		assert.NotNil(t, token)
 		assert.Len(t, token.ExportedSecret, 32)
-		assert.Len(t, token.RequestEnc, 32)
+		assert.Len(t, token.RequestEnc, 1120) // MLKEM768-X25519 enc
 
 		_, err = io.ReadAll(resp.Body)
 		assert.NoError(t, err)

@@ -29,7 +29,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-OBS_FIELDS = ["transfer_encoding", "content_length", "body_bytes",
+OBS_FIELDS = ["kem_id", "transfer_encoding", "content_length", "body_bytes",
               "frame_count", "proto", "user_agent"]
 
 # Batch adapters launch once and process all fixtures as JSONL (browsers are

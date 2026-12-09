@@ -32,8 +32,8 @@ public func deriveResponseKeys(
     guard exportedSecret.count == EHBPConstants.exportLength else {
         throw EHBPError(.invalidInput, "exported secret must be \(EHBPConstants.exportLength) bytes, got \(exportedSecret.count)")
     }
-    guard requestEnc.count == EHBPConstants.requestEncLength else {
-        throw EHBPError(.invalidInput, "request enc must be \(EHBPConstants.requestEncLength) bytes, got \(requestEnc.count)")
+    guard EHBPConstants.isRequestEncLength(requestEnc.count) else {
+        throw EHBPError(.invalidInput, "request enc must be the Nenc of a supported KEM, got \(requestEnc.count)")
     }
     guard responseNonce.count == EHBPConstants.responseNonceLength else {
         throw EHBPError(.invalidInput, "response nonce must be \(EHBPConstants.responseNonceLength) bytes, got \(responseNonce.count)")

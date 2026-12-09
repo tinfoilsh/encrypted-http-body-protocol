@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"slices"
 
 	"github.com/tinfoilsh/encrypted-http-body-protocol/protocol"
 	"golang.org/x/crypto/cryptobyte"
@@ -18,6 +19,54 @@ type Identity struct {
 	kem  hpke.KEM
 	kdf  hpke.KDF
 	aead hpke.AEAD
+
+	// legacy is an X25519 key advertised before this one so that clients
+	// that predate MLKEM768-X25519 keep working (SPEC 3.1, 7.3). Server side only.
+	legacy *Identity
+}
+
+// Supported KEM identifiers (SPEC 3.2).
+const (
+	KEMMLKEM768X25519 uint16 = 0x647a
+	KEMX25519         uint16 = 0x0020
+)
+
+// supportedKEMs lists the KEMs a client may use, most preferred first (SPEC 3.2).
+var supportedKEMs = []uint16{KEMMLKEM768X25519, KEMX25519}
+
+// kemSizes returns Npk and Nenc for a supported KEM (SPEC 3.2).
+func kemSizes(kemID uint16) (npk, nenc int, ok bool) {
+	switch kemID {
+	case KEMMLKEM768X25519:
+		return 1216, 1120, true
+	case KEMX25519:
+		return 32, 32, true
+	}
+	return 0, 0, false
+}
+
+// validRequestEncLength reports whether n is the Nenc of a supported KEM.
+func validRequestEncLength(n int) bool {
+	for _, k := range supportedKEMs {
+		if _, nenc, _ := kemSizes(k); nenc == n {
+			return true
+		}
+	}
+	return false
+}
+
+// forRequestEnc returns the identity whose KEM produces an n-byte
+// encapsulated key, or nil (SPEC 5.2).
+func (i *Identity) forRequestEnc(n int) *Identity {
+	for _, id := range []*Identity{i, i.legacy} {
+		if id == nil {
+			continue
+		}
+		if _, nenc, _ := kemSizes(id.kem.ID()); nenc == n {
+			return id
+		}
+	}
+	return nil
 }
 
 func (i *Identity) KEM() hpke.KEM {
@@ -41,11 +90,31 @@ type IdentityStore struct {
 	KEM  uint16
 	KDF  uint16
 	AEAD uint16
+
+	// Legacy is the X25519 identity advertised first for older clients.
+	Legacy *IdentityStore `json:",omitempty"`
 }
 
-// NewIdentity generates a new key pair
+// NewIdentity generates an MLKEM768-X25519 key pair plus an X25519 one that
+// is advertised first for clients that predate the hybrid KEM (SPEC 7.3).
 func NewIdentity() (*Identity, error) {
-	kem := hpke.DHKEM(ecdh.X25519())
+	i, err := NewIdentityForKEM(hpke.MLKEM768X25519())
+	if err != nil {
+		return nil, err
+	}
+	i.legacy, err = NewIdentityForKEM(hpke.DHKEM(ecdh.X25519()))
+	if err != nil {
+		return nil, err
+	}
+	return i, nil
+}
+
+// NewIdentityForKEM generates a key pair for one KEM with the HKDF-SHA256 /
+// AES-256-GCM suite.
+func NewIdentityForKEM(kem hpke.KEM) (*Identity, error) {
+	if _, _, ok := kemSizes(kem.ID()); !ok {
+		return nil, protocol.Errorf(protocol.UnsupportedSuite, "unsupported KEM: 0x%04x", kem.ID())
+	}
 	kdf := hpke.HKDFSHA256()
 	aead := hpke.AES256GCM()
 
@@ -64,10 +133,14 @@ func NewIdentity() (*Identity, error) {
 }
 
 // FromPublicKeyBytes builds a public-key-only identity from a raw HPKE public
-// key using the default suite (DHKEM-X25519-HKDF-SHA256 / HKDF-SHA256 /
-// AES-256-GCM). The resulting identity can encrypt requests but never decrypt.
+// key. The KEM is MLKEM768-X25519 for a 1216-byte key and DHKEM(X25519)
+// otherwise; KDF and AEAD are HKDF-SHA256 / AES-256-GCM. The resulting
+// identity can encrypt requests but never decrypt.
 func FromPublicKeyBytes(publicKey []byte) (*Identity, error) {
 	kem := hpke.DHKEM(ecdh.X25519())
+	if npk, _, _ := kemSizes(KEMMLKEM768X25519); len(publicKey) == npk {
+		kem = hpke.MLKEM768X25519()
+	}
 
 	pk, err := kem.NewPublicKey(publicKey)
 	if err != nil {
@@ -141,19 +214,24 @@ func (i *Identity) MarshalPublicKeyHex() string {
 	return hex.EncodeToString(i.MarshalPublicKey())
 }
 
-// MarshalConfig returns a binary representation of the identity compatible with RFC9458 application/ohttp-keys
+// MarshalConfig returns the identity's key_configs in the RFC 9458
+// application/ohttp-keys layout, concatenated without length prefixes
+// (SPEC 3.1). The legacy X25519 config comes first because older clients
+// only read the first one.
 func (i *Identity) MarshalConfig() ([]byte, error) {
-	pkBytes := i.pk.Bytes()
-
 	b := cryptobyte.NewBuilder(nil)
-	b.AddUint8(0) // Key ID
-	b.AddUint16(i.kem.ID())
-	b.AddBytes(pkBytes)
-	b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
-		b.AddUint16(i.kdf.ID())
-		b.AddUint16(i.aead.ID())
-	})
-
+	for _, id := range []*Identity{i.legacy, i} {
+		if id == nil {
+			continue
+		}
+		b.AddUint8(0) // Key ID
+		b.AddUint16(id.kem.ID())
+		b.AddBytes(id.pk.Bytes())
+		b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+			b.AddUint16(id.kdf.ID())
+			b.AddUint16(id.aead.ID())
+		})
+	}
 	return b.Bytes()
 }
 
@@ -168,60 +246,63 @@ func (i *Identity) ConfigHandler(w http.ResponseWriter, r *http.Request) {
 	w.Write(configs)
 }
 
-// kemPublicKeySize returns the public key size for a given KEM ID per RFC 9180.
-func kemPublicKeySize(kemID uint16) (int, error) {
-	switch kemID {
-	case 0x0010: // DHKEM(P-256, HKDF-SHA256)
-		return 65, nil
-	case 0x0011: // DHKEM(P-384, HKDF-SHA384)
-		return 97, nil
-	case 0x0012: // DHKEM(P-521, HKDF-SHA512)
-		return 133, nil
-	case 0x0020: // DHKEM(X25519, HKDF-SHA256)
-		return 32, nil
-	case 0x0021: // DHKEM(X448, HKDF-SHA512)
-		return 56, nil
-	default:
-		return 0, protocol.Errorf(protocol.UnsupportedSuite, "unknown KEM ID: 0x%04x", kemID)
+// UnmarshalPublicConfig parses the concatenated key_configs of a keys
+// response and returns a public-key-only identity for the most preferred
+// supported KEM (SPEC 3.2). Parsing stops at a config whose KEM is not
+// supported, since its public key length is unknown; it is an error only
+// when no earlier config was usable.
+func UnmarshalPublicConfig(data []byte) (*Identity, error) {
+	s := cryptobyte.String(data)
+	var best *Identity
+	for {
+		id, kemID, err := parseConfig(&s)
+		if err != nil {
+			return nil, err
+		}
+		if id == nil {
+			if best == nil {
+				return nil, protocol.Errorf(protocol.UnsupportedSuite, "unsupported KEM: 0x%04x", kemID)
+			}
+			return best, nil
+		}
+		if best == nil || slices.Index(supportedKEMs, id.kem.ID()) < slices.Index(supportedKEMs, best.kem.ID()) {
+			best = id
+		}
+		if s.Empty() {
+			return best, nil
+		}
 	}
 }
 
-// UnmarshalPublicConfig unmarshals a keys config into an identity
+// parseConfig reads one key_config. It returns a nil identity and the KEM id
+// when the KEM is not supported.
 //
 // Per https://github.com/chris-wood/ohttp-go/blob/main/ohttp.go
-func UnmarshalPublicConfig(data []byte) (*Identity, error) {
-	s := cryptobyte.String(data)
-
+func parseConfig(s *cryptobyte.String) (*Identity, uint16, error) {
 	var id uint8
 	var kemID uint16
 	if !s.ReadUint8(&id) ||
 		!s.ReadUint16(&kemID) {
-		return nil, protocol.Errorf(protocol.InvalidKeyConfig, "invalid config")
+		return nil, 0, protocol.Errorf(protocol.InvalidKeyConfig, "invalid config")
 	}
 
-	// SPEC 3.2 defines a single suite; a config advertising any other KEM,
-	// KDF, or AEAD is unsupported, not negotiable (matches Python/Rust/Swift).
-	if kemID != 0x0020 {
-		return nil, protocol.Errorf(protocol.UnsupportedSuite, "unsupported KEM: 0x%04x", kemID)
+	pkSize, _, ok := kemSizes(kemID)
+	if !ok {
+		return nil, kemID, nil
 	}
 	kem, err := hpke.NewKEM(kemID)
 	if err != nil {
-		return nil, protocol.Errorf(protocol.UnsupportedSuite, "invalid KEM: %w", err)
-	}
-
-	pkSize, err := kemPublicKeySize(kemID)
-	if err != nil {
-		return nil, protocol.Errorf(protocol.UnsupportedSuite, "unsupported KEM: %w", err)
+		return nil, kemID, protocol.Errorf(protocol.UnsupportedSuite, "invalid KEM: %w", err)
 	}
 
 	publicKeyBytes := make([]byte, pkSize)
 	if !s.ReadBytes(&publicKeyBytes, pkSize) {
-		return nil, protocol.Errorf(protocol.InvalidKeyConfig, "invalid config")
+		return nil, kemID, protocol.Errorf(protocol.InvalidKeyConfig, "invalid config")
 	}
 
 	var cipherSuites cryptobyte.String
 	if !s.ReadUint16LengthPrefixed(&cipherSuites) {
-		return nil, protocol.Errorf(protocol.InvalidKeyConfig, "invalid config")
+		return nil, kemID, protocol.Errorf(protocol.InvalidKeyConfig, "invalid config")
 	}
 
 	type cipherSuite struct {
@@ -234,16 +315,16 @@ func UnmarshalPublicConfig(data []byte) (*Identity, error) {
 		var aeadID uint16
 		if !cipherSuites.ReadUint16(&kdfID) ||
 			!cipherSuites.ReadUint16(&aeadID) {
-			return nil, protocol.Errorf(protocol.InvalidKeyConfig, "invalid config")
+			return nil, kemID, protocol.Errorf(protocol.InvalidKeyConfig, "invalid config")
 		}
 
 		kdf, err := hpke.NewKDF(kdfID)
 		if err != nil {
-			return nil, protocol.Errorf(protocol.UnsupportedSuite, "invalid KDF: %w", err)
+			return nil, kemID, protocol.Errorf(protocol.UnsupportedSuite, "invalid KDF: %w", err)
 		}
 		aead, err := hpke.NewAEAD(aeadID)
 		if err != nil {
-			return nil, protocol.Errorf(protocol.UnsupportedSuite, "invalid AEAD: %w", err)
+			return nil, kemID, protocol.Errorf(protocol.UnsupportedSuite, "invalid AEAD: %w", err)
 		}
 
 		suites = append(suites, cipherSuite{kdf: kdf, aead: aead})
@@ -251,19 +332,19 @@ func UnmarshalPublicConfig(data []byte) (*Identity, error) {
 
 	pk, err := kem.NewPublicKey(publicKeyBytes)
 	if err != nil {
-		return nil, protocol.Errorf(protocol.InvalidKeyConfig, "unmarshal public key: %w", err)
+		return nil, kemID, protocol.Errorf(protocol.InvalidKeyConfig, "unmarshal public key: %w", err)
 	}
 
 	if len(suites) == 0 {
-		return nil, protocol.Errorf(protocol.InvalidKeyConfig, "no cipher suites found in config")
+		return nil, kemID, protocol.Errorf(protocol.InvalidKeyConfig, "no cipher suites found in config")
 	}
 	// SPEC 3.2 defines exactly one suite; a list of several is not a
 	// negotiation we support.
 	if len(suites) != 1 {
-		return nil, protocol.Errorf(protocol.UnsupportedSuite, "expected exactly one cipher suite, got %d", len(suites))
+		return nil, kemID, protocol.Errorf(protocol.UnsupportedSuite, "expected exactly one cipher suite, got %d", len(suites))
 	}
 	if suites[0].kdf.ID() != 0x0001 || suites[0].aead.ID() != 0x0002 {
-		return nil, protocol.Errorf(protocol.UnsupportedSuite, "unsupported cipher suite: KDF=0x%04x, AEAD=0x%04x",
+		return nil, kemID, protocol.Errorf(protocol.UnsupportedSuite, "unsupported cipher suite: KDF=0x%04x, AEAD=0x%04x",
 			suites[0].kdf.ID(), suites[0].aead.ID())
 	}
 
@@ -273,24 +354,36 @@ func UnmarshalPublicConfig(data []byte) (*Identity, error) {
 		aead: suites[0].aead,
 		pk:   pk,
 		sk:   nil, // public key only
-	}, nil
+	}, kemID, nil
 }
 
 // Export returns a JSON representation of the identity
 func (i *Identity) Export() ([]byte, error) {
-	pkBytes := i.pk.Bytes()
+	store, err := i.store()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(store)
+}
+
+func (i *Identity) store() (*IdentityStore, error) {
 	skBytes, err := i.sk.Bytes()
 	if err != nil {
 		return nil, err
 	}
-
-	return json.Marshal(IdentityStore{
-		PublicKey: pkBytes,
+	store := &IdentityStore{
+		PublicKey: i.pk.Bytes(),
 		SecretKey: skBytes,
 		KEM:       i.kem.ID(),
 		KDF:       i.kdf.ID(),
 		AEAD:      i.aead.ID(),
-	})
+	}
+	if i.legacy != nil {
+		if store.Legacy, err = i.legacy.store(); err != nil {
+			return nil, err
+		}
+	}
+	return store, nil
 }
 
 // Import restores an identity from a JSON representation
@@ -299,7 +392,13 @@ func Import(identityJSONBytes []byte) (*Identity, error) {
 	if err := json.Unmarshal(identityJSONBytes, &identityStore); err != nil {
 		return nil, err
 	}
+	return fromStore(identityStore)
+}
 
+func fromStore(identityStore *IdentityStore) (*Identity, error) {
+	if identityStore == nil {
+		return nil, protocol.Errorf(protocol.InvalidKeyConfig, "invalid identity HPKE configuration")
+	}
 	if identityStore.KEM == 0 || identityStore.KDF == 0 || identityStore.AEAD == 0 {
 		return nil, protocol.Errorf(protocol.InvalidKeyConfig, "invalid identity HPKE configuration")
 	}
@@ -329,6 +428,11 @@ func Import(identityJSONBytes []byte) (*Identity, error) {
 	i.sk, err = kem.NewPrivateKey(identityStore.SecretKey)
 	if err != nil {
 		return nil, err
+	}
+	if identityStore.Legacy != nil {
+		if i.legacy, err = fromStore(identityStore.Legacy); err != nil {
+			return nil, err
+		}
 	}
 
 	return &i, nil

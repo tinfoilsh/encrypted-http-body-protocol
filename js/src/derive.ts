@@ -10,6 +10,7 @@
  *   aead_nonce = Expand(prk, "nonce", Nn)
  */
 
+import { REQUEST_ENC_LENGTHS } from './protocol.js';
 import { type KDF, type AEAD, KDF_HKDF_SHA256, AEAD_AES_256_GCM } from 'hpke';
 import { InvalidInputError, SequenceOverflowError } from './errors.js';
 
@@ -26,7 +27,7 @@ export const EXPORT_LENGTH = 32;
 export const RESPONSE_NONCE_LENGTH = 32; // max(Nn, Nk) = max(12, 32) = 32
 export const AES256_KEY_LENGTH = 32;
 export const AES_GCM_NONCE_LENGTH = 12;
-export const REQUEST_ENC_LENGTH = 32; // X25519 enc size
+export const REQUEST_ENC_LENGTH = 32; // X25519 enc size; see REQUEST_ENC_LENGTHS for all KEMs
 
 // Labels for HKDF-Expand
 const RESPONSE_KEY_LABEL = new TextEncoder().encode('key');
@@ -51,7 +52,7 @@ export interface ResponseKeyMaterial {
  *   nonceBase = Expand(prk, "nonce", 12)
  *
  * @param exportedSecret - 32 bytes exported from HPKE context
- * @param requestEnc - 32 bytes encapsulated key from request
+ * @param requestEnc - encapsulated key from request: 32 bytes (X25519) or 1120 bytes (MLKEM768-X25519)
  * @param responseNonce - 32 bytes random nonce from response
  * @returns Key material for response encryption/decryption
  */
@@ -64,8 +65,8 @@ export async function deriveResponseKeys(
   if (exportedSecret.length !== EXPORT_LENGTH) {
     throw new InvalidInputError(`exported secret must be ${EXPORT_LENGTH} bytes, got ${exportedSecret.length}`);
   }
-  if (requestEnc.length !== REQUEST_ENC_LENGTH) {
-    throw new InvalidInputError(`request enc must be ${REQUEST_ENC_LENGTH} bytes, got ${requestEnc.length}`);
+  if (!REQUEST_ENC_LENGTHS.includes(requestEnc.length)) {
+    throw new InvalidInputError(`request enc must be ${REQUEST_ENC_LENGTHS.join(' or ')} bytes, got ${requestEnc.length}`);
   }
   if (responseNonce.length !== RESPONSE_NONCE_LENGTH) {
     throw new InvalidInputError(`response nonce must be ${RESPONSE_NONCE_LENGTH} bytes, got ${responseNonce.length}`);

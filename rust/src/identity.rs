@@ -1,7 +1,7 @@
 use hpke::{
     aead::{AeadCtxS, AesGcm256},
     kdf::HkdfSha256,
-    kem::{Kem, X25519HkdfSha256},
+    kem::{Kem, X25519HkdfSha256, XWing},
     setup_sender, Deserializable, OpModeS, Serializable,
 };
 
@@ -9,7 +9,8 @@ use crate::{
     derive::frame_chunk,
     protocol::{
         AEAD_AES_256_GCM, EXPORT_LABEL, EXPORT_LENGTH, HPKE_REQUEST_INFO, KDF_HKDF_SHA256,
-        KEM_X25519_HKDF_SHA256, KEY_ID, REQUEST_ENC_LENGTH,
+        KEM_MLKEM768_X25519, KEM_X25519_HKDF_SHA256, KEY_ID, MLKEM768_X25519_PUBLIC_KEY_LENGTH,
+        REQUEST_ENC_LENGTH,
     },
     session::SessionRecoveryToken,
     Code, Error, Result,
@@ -17,8 +18,29 @@ use crate::{
 
 type Aead = AesGcm256;
 type Kdf = HkdfSha256;
+#[cfg(test)]
 type KemSuite = X25519HkdfSha256;
-type PublicKey = <KemSuite as Kem>::PublicKey;
+
+/// The server's KEM public key; the variant is the KEM (SPEC 3.2).
+#[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // one identity per client, cloned rarely
+enum PublicKey {
+    X25519(<X25519HkdfSha256 as Kem>::PublicKey),
+    Mlkem768X25519(<XWing as Kem>::PublicKey),
+}
+
+/// Supported KEMs, most preferred first (SPEC 3.2), with their Npk.
+const SUPPORTED_KEMS: [(u16, usize); 2] = [
+    (KEM_MLKEM768_X25519, MLKEM768_X25519_PUBLIC_KEY_LENGTH),
+    (KEM_X25519_HKDF_SHA256, REQUEST_ENC_LENGTH),
+];
+
+fn kem_preference(kem_id: u16) -> usize {
+    SUPPORTED_KEMS
+        .iter()
+        .position(|(id, _)| *id == kem_id)
+        .unwrap_or(usize::MAX)
+}
 
 #[derive(Clone, Debug)]
 pub struct ServerIdentity {
@@ -27,26 +49,40 @@ pub struct ServerIdentity {
 }
 
 impl ServerIdentity {
+    /// Builds an identity from raw public key bytes; the KEM is MLKEM768-X25519
+    /// for a 1216-byte key and DHKEM(X25519) for a 32-byte key.
     pub fn from_public_key_bytes(public_key: &[u8]) -> Result<Self> {
-        if public_key.len() != REQUEST_ENC_LENGTH {
-            return Err(Error::Coded(
-                Code::InvalidKeyConfig,
-                format!(
-                    "public key must be {REQUEST_ENC_LENGTH} bytes, got {}",
-                    public_key.len()
-                ),
-            ));
-        }
-        let public_key = PublicKey::from_bytes(public_key).map_err(|err| {
+        let invalid = |err: hpke::HpkeError| {
             Error::Coded(
                 Code::InvalidKeyConfig,
-                format!("invalid X25519 public key: {err:?}"),
+                format!("invalid public key: {err:?}"),
             )
-        })?;
+        };
+        let public_key = match public_key.len() {
+            MLKEM768_X25519_PUBLIC_KEY_LENGTH => {
+                PublicKey::Mlkem768X25519(Deserializable::from_bytes(public_key).map_err(invalid)?)
+            }
+            REQUEST_ENC_LENGTH => {
+                PublicKey::X25519(Deserializable::from_bytes(public_key).map_err(invalid)?)
+            }
+            n => {
+                return Err(Error::Coded(
+                    Code::InvalidKeyConfig,
+                    format!("public key must be {MLKEM768_X25519_PUBLIC_KEY_LENGTH} or {REQUEST_ENC_LENGTH} bytes, got {n}"),
+                ))
+            }
+        };
         Ok(Self {
             key_id: KEY_ID,
             public_key,
         })
+    }
+
+    pub fn kem_id(&self) -> u16 {
+        match self.public_key {
+            PublicKey::X25519(_) => KEM_X25519_HKDF_SHA256,
+            PublicKey::Mlkem768X25519(_) => KEM_MLKEM768_X25519,
+        }
     }
 
     pub fn from_public_key_hex(public_key_hex: &str) -> Result<Self> {
@@ -59,23 +95,49 @@ impl ServerIdentity {
         Self::from_public_key_bytes(&public_key)
     }
 
+    /// Parses the concatenated key_configs of a keys response and keeps the
+    /// one with the most preferred supported KEM (SPEC 3.2). Parsing stops at
+    /// a config whose KEM is unknown, since its public key length is unknown.
     pub fn unmarshal_public_config(data: &[u8]) -> Result<Self> {
         let mut offset = 0usize;
-
-        let key_id = *data
-            .get(offset)
-            .ok_or_else(|| Error::Coded(Code::InvalidKeyConfig, "missing key id".into()))?;
-        offset += 1;
-
-        let kem_id = read_u16(data, &mut offset, "KEM id")?;
-        if kem_id != KEM_X25519_HKDF_SHA256 {
-            return Err(Error::Coded(
-                Code::UnsupportedSuite,
-                format!("unsupported KEM: 0x{kem_id:04x}"),
-            ));
+        let mut best: Option<Self> = None;
+        loop {
+            match Self::parse_config(data, &mut offset)? {
+                Ok(identity) => {
+                    if best.as_ref().is_none_or(|b| {
+                        kem_preference(identity.kem_id()) < kem_preference(b.kem_id())
+                    }) {
+                        best = Some(identity);
+                    }
+                }
+                Err(kem_id) => {
+                    return best.ok_or_else(|| {
+                        Error::Coded(
+                            Code::UnsupportedSuite,
+                            format!("unsupported KEM: 0x{kem_id:04x}"),
+                        )
+                    })
+                }
+            }
+            if offset >= data.len() {
+                return Ok(best.expect("at least one config parsed"));
+            }
         }
+    }
 
-        let public_key_end = offset.checked_add(REQUEST_ENC_LENGTH).ok_or_else(|| {
+    /// Reads one key_config at `offset`; `Ok(Err(kem_id))` means the KEM is not supported.
+    fn parse_config(data: &[u8], offset: &mut usize) -> Result<std::result::Result<Self, u16>> {
+        let key_id = *data
+            .get(*offset)
+            .ok_or_else(|| Error::Coded(Code::InvalidKeyConfig, "missing key id".into()))?;
+        *offset += 1;
+
+        let kem_id = read_u16(data, offset, "KEM id")?;
+        let Some((_, public_key_len)) = SUPPORTED_KEMS.iter().find(|(id, _)| *id == kem_id) else {
+            return Ok(Err(kem_id));
+        };
+
+        let public_key_end = offset.checked_add(*public_key_len).ok_or_else(|| {
             Error::Coded(Code::InvalidKeyConfig, "public key offset overflow".into())
         })?;
         if public_key_end > data.len() {
@@ -84,10 +146,10 @@ impl ServerIdentity {
                 "truncated public key".into(),
             ));
         }
-        let public_key_bytes = &data[offset..public_key_end];
-        offset = public_key_end;
+        let public_key_bytes = &data[*offset..public_key_end];
+        *offset = public_key_end;
 
-        let suites_len = read_u16(data, &mut offset, "cipher suites length")? as usize;
+        let suites_len = read_u16(data, offset, "cipher suites length")? as usize;
         if suites_len == 0 {
             return Err(Error::Coded(
                 Code::InvalidKeyConfig,
@@ -119,8 +181,8 @@ impl ServerIdentity {
             ));
         }
 
-        let kdf_id = read_u16(data, &mut offset, "KDF id")?;
-        let aead_id = read_u16(data, &mut offset, "AEAD id")?;
+        let kdf_id = read_u16(data, offset, "KDF id")?;
+        let aead_id = read_u16(data, offset, "AEAD id")?;
         if kdf_id != KDF_HKDF_SHA256 || aead_id != AEAD_AES_256_GCM {
             return Err(Error::Coded(
                 Code::UnsupportedSuite,
@@ -130,14 +192,14 @@ impl ServerIdentity {
 
         let mut identity = Self::from_public_key_bytes(public_key_bytes)?;
         identity.key_id = key_id;
-        Ok(identity)
+        Ok(Ok(identity))
     }
 
     pub fn marshal_public_config(&self) -> Vec<u8> {
         let public_key = self.public_key_bytes();
         let mut out = Vec::with_capacity(1 + 2 + public_key.len() + 2 + 4);
         out.push(self.key_id);
-        out.extend_from_slice(&KEM_X25519_HKDF_SHA256.to_be_bytes());
+        out.extend_from_slice(&self.kem_id().to_be_bytes());
         out.extend_from_slice(&public_key);
         out.extend_from_slice(&(4u16).to_be_bytes());
         out.extend_from_slice(&KDF_HKDF_SHA256.to_be_bytes());
@@ -146,7 +208,10 @@ impl ServerIdentity {
     }
 
     pub fn public_key_bytes(&self) -> Vec<u8> {
-        self.public_key.to_bytes().to_vec()
+        match &self.public_key {
+            PublicKey::X25519(pk) => pk.to_bytes().to_vec(),
+            PublicKey::Mlkem768X25519(pk) => pk.to_bytes().to_vec(),
+        }
     }
 
     pub fn public_key_hex(&self) -> String {
@@ -172,11 +237,29 @@ impl ServerIdentity {
     }
 
     pub(crate) fn request_encryptor(&self) -> Result<RequestEncryptor> {
-        let (enc, sender) = setup_sender::<Aead, Kdf, KemSuite>(
-            &OpModeS::Base,
-            &self.public_key,
-            HPKE_REQUEST_INFO,
-        )
+        match &self.public_key {
+            PublicKey::X25519(pk) => {
+                setup::<X25519HkdfSha256>(pk).map(|(enc, token, sender)| RequestEncryptor {
+                    encapsulated_key: enc,
+                    token,
+                    sender: Sender::X25519(sender),
+                })
+            }
+            PublicKey::Mlkem768X25519(pk) => {
+                setup::<XWing>(pk).map(|(enc, token, sender)| RequestEncryptor {
+                    encapsulated_key: enc,
+                    token,
+                    sender: Sender::Mlkem768X25519(sender),
+                })
+            }
+        }
+    }
+}
+
+type Setup<K> = (Vec<u8>, SessionRecoveryToken, AeadCtxS<Aead, Kdf, K>);
+
+fn setup<K: Kem>(public_key: &K::PublicKey) -> Result<Setup<K>> {
+    let (enc, sender) = setup_sender::<Aead, Kdf, K>(&OpModeS::Base, public_key, HPKE_REQUEST_INFO)
         .map_err(|err| {
             Error::Coded(
                 Code::HpkeSetupFailed,
@@ -184,31 +267,39 @@ impl ServerIdentity {
             )
         })?;
 
-        let mut exported_secret = vec![0u8; EXPORT_LENGTH];
-        sender
-            .export(EXPORT_LABEL, &mut exported_secret)
-            .map_err(|err| {
-                Error::Coded(
-                    Code::HpkeSetupFailed,
-                    format!("failed to export response secret: {err:?}"),
-                )
-            })?;
+    let mut exported_secret = vec![0u8; EXPORT_LENGTH];
+    sender
+        .export(EXPORT_LABEL, &mut exported_secret)
+        .map_err(|err| {
+            Error::Coded(
+                Code::HpkeSetupFailed,
+                format!("failed to export response secret: {err:?}"),
+            )
+        })?;
 
-        let request_enc = enc.to_bytes().to_vec();
-        let token = SessionRecoveryToken::new(exported_secret, request_enc.clone())?;
+    let request_enc = enc.to_bytes().to_vec();
+    let token = SessionRecoveryToken::new(exported_secret, request_enc.clone())?;
+    Ok((request_enc, token, sender))
+}
 
-        Ok(RequestEncryptor {
-            encapsulated_key: request_enc,
-            token,
-            sender,
-        })
+enum Sender {
+    X25519(AeadCtxS<Aead, Kdf, X25519HkdfSha256>),
+    Mlkem768X25519(AeadCtxS<Aead, Kdf, XWing>),
+}
+
+impl Sender {
+    fn seal(&mut self, plaintext: &[u8]) -> std::result::Result<Vec<u8>, hpke::HpkeError> {
+        match self {
+            Sender::X25519(s) => s.seal(plaintext, &[]),
+            Sender::Mlkem768X25519(s) => s.seal(plaintext, &[]),
+        }
     }
 }
 
 pub(crate) struct RequestEncryptor {
     pub encapsulated_key: Vec<u8>,
     pub token: SessionRecoveryToken,
-    sender: AeadCtxS<Aead, Kdf, KemSuite>,
+    sender: Sender,
 }
 
 /// Plaintext bytes per request frame (SPEC 4.3). Bounded so a receiver can
@@ -230,7 +321,7 @@ impl RequestEncryptor {
     /// streaming callers slice their input so memory never exceeds one frame.
     pub fn encrypt_frame(&mut self, piece: &[u8]) -> Result<Vec<u8>> {
         debug_assert!(piece.len() <= REQUEST_FRAME_SIZE);
-        let ciphertext = self.sender.seal(piece, &[]).map_err(|err| {
+        let ciphertext = self.sender.seal(piece).map_err(|err| {
             Error::Coded(
                 Code::HpkeSetupFailed,
                 format!("failed to seal request body: {err:?}"),
@@ -272,13 +363,64 @@ mod tests {
         assert_eq!(err.code(), Some(Code::UnsupportedSuite));
     }
 
+    fn x25519_identity(public_key: <KemSuite as Kem>::PublicKey) -> ServerIdentity {
+        ServerIdentity {
+            key_id: KEY_ID,
+            public_key: PublicKey::X25519(public_key),
+        }
+    }
+
+    #[test]
+    fn encrypts_request_body_for_mlkem768_x25519_receiver() {
+        let (private_key, public_key) = XWing::gen_keypair();
+        let identity = ServerIdentity::from_public_key_bytes(&public_key.to_bytes()).unwrap();
+        assert_eq!(identity.kem_id(), KEM_MLKEM768_X25519);
+
+        let encrypted = identity.encrypt_request_body(b"hello pq").unwrap().unwrap();
+        assert_eq!(encrypted.encapsulated_key.len(), 1120);
+
+        let encapped_key =
+            <XWing as Kem>::EncappedKey::from_bytes(&encrypted.encapsulated_key).unwrap();
+        let mut receiver = setup_receiver::<Aead, Kdf, XWing>(
+            &OpModeR::Base,
+            &private_key,
+            &encapped_key,
+            HPKE_REQUEST_INFO,
+        )
+        .unwrap();
+        let chunk_len = u32::from_be_bytes(encrypted.body[..4].try_into().unwrap()) as usize;
+        let plaintext = receiver
+            .open(&encrypted.body[4..4 + chunk_len], &[])
+            .unwrap();
+        assert_eq!(plaintext, b"hello pq");
+
+        let mut exported_secret = vec![0u8; EXPORT_LENGTH];
+        receiver.export(EXPORT_LABEL, &mut exported_secret).unwrap();
+        assert_eq!(encrypted.token.exported_secret, exported_secret);
+    }
+
+    #[test]
+    fn prefers_mlkem768_x25519_config_regardless_of_order() {
+        let (_, x) = KemSuite::gen_keypair();
+        let (_, pq) = XWing::gen_keypair();
+        let x_cfg = x25519_identity(x).marshal_public_config();
+        let pq_cfg = ServerIdentity::from_public_key_bytes(&pq.to_bytes())
+            .unwrap()
+            .marshal_public_config();
+        for data in [
+            [x_cfg.clone(), pq_cfg.clone()].concat(),
+            [pq_cfg, x_cfg].concat(),
+        ] {
+            let id = ServerIdentity::unmarshal_public_config(&data).unwrap();
+            assert_eq!(id.kem_id(), KEM_MLKEM768_X25519);
+            assert_eq!(id.public_key_bytes(), pq.to_bytes().to_vec());
+        }
+    }
+
     #[test]
     fn encrypts_request_body_for_hpke_receiver() {
         let (private_key, public_key) = KemSuite::gen_keypair();
-        let identity = ServerIdentity {
-            key_id: KEY_ID,
-            public_key,
-        };
+        let identity = x25519_identity(public_key);
 
         let encrypted = identity
             .encrypt_request_body(b"hello rust")
@@ -316,10 +458,7 @@ mod tests {
     #[test]
     fn large_request_body_is_split_into_bounded_frames() {
         let (private_key, public_key) = KemSuite::gen_keypair();
-        let identity = ServerIdentity {
-            key_id: KEY_ID,
-            public_key,
-        };
+        let identity = x25519_identity(public_key);
         let plaintext: Vec<u8> = (0..200 * 1024).map(|i| i as u8).collect();
         let encrypted = identity.encrypt_request_body(&plaintext).unwrap().unwrap();
 
@@ -355,10 +494,7 @@ mod tests {
     #[test]
     fn empty_request_body_is_plaintext() {
         let (_, public_key) = KemSuite::gen_keypair();
-        let identity = ServerIdentity {
-            key_id: KEY_ID,
-            public_key,
-        };
+        let identity = x25519_identity(public_key);
 
         assert!(identity.encrypt_request_body(b"").unwrap().is_none());
     }
@@ -366,10 +502,7 @@ mod tests {
     #[test]
     fn encrypts_multiple_request_chunks_in_one_context() {
         let (private_key, public_key) = KemSuite::gen_keypair();
-        let identity = ServerIdentity {
-            key_id: KEY_ID,
-            public_key,
-        };
+        let identity = x25519_identity(public_key);
         let mut encryptor = identity.request_encryptor().unwrap();
         let first = encryptor.encrypt_chunk(b"hello ").unwrap();
         let second = encryptor.encrypt_chunk(b"stream").unwrap();

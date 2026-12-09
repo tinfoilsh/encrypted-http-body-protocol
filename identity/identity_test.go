@@ -1,11 +1,15 @@
 package identity
 
 import (
+	"crypto/ecdh"
+	"crypto/hpke"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,6 +28,12 @@ func requireIdentitiesEqual(t *testing.T, expected, actual *Identity) {
 	assert.Equal(t, expected.kem.ID(), actual.kem.ID())
 	assert.Equal(t, expected.kdf.ID(), actual.kdf.ID())
 	assert.Equal(t, expected.aead.ID(), actual.aead.ID())
+	if expected.legacy != nil {
+		require.NotNil(t, actual.legacy)
+		requireIdentitiesEqual(t, expected.legacy, actual.legacy)
+	} else {
+		assert.Nil(t, actual.legacy)
+	}
 }
 
 func TestIdentityExportImport(t *testing.T) {
@@ -55,10 +65,14 @@ func TestNewIdentity(t *testing.T) {
 	assert.NotNil(t, identity.kdf)
 	assert.NotNil(t, identity.aead)
 
-	// Verify suite parameters (DHKEM(X25519) = 0x0020, HKDF-SHA256 = 0x0001, AES-256-GCM = 0x0002)
-	assert.Equal(t, uint16(0x0020), identity.kem.ID())
+	// Verify suite parameters (MLKEM768-X25519 = 0x647a, HKDF-SHA256 = 0x0001, AES-256-GCM = 0x0002)
+	assert.Equal(t, KEMMLKEM768X25519, identity.kem.ID())
 	assert.Equal(t, uint16(0x0001), identity.kdf.ID())
 	assert.Equal(t, uint16(0x0002), identity.aead.ID())
+	// plus the X25519 key advertised first for older clients
+	require.NotNil(t, identity.legacy)
+	assert.Equal(t, KEMX25519, identity.legacy.kem.ID())
+	assert.Nil(t, identity.legacy.legacy)
 }
 
 func TestIdentityMethods(t *testing.T) {
@@ -89,7 +103,7 @@ func TestMarshalPublicKey(t *testing.T) {
 
 	pkBytes := identity.MarshalPublicKey()
 	assert.NotEmpty(t, pkBytes)
-	assert.Equal(t, 32, len(pkBytes)) // X25519 public key size
+	assert.Equal(t, 1216, len(pkBytes)) // MLKEM768-X25519 public key size
 
 	// Verify we can unmarshal it back
 	pk, err := identity.KEM().NewPublicKey(pkBytes)
@@ -220,7 +234,7 @@ func TestUnmarshalPublicConfigErrorCases(t *testing.T) {
 }
 
 func TestUnmarshalPublicConfigRejectsUnpinnedSuite(t *testing.T) {
-	id, err := NewIdentity()
+	id, err := NewIdentityForKEM(hpke.DHKEM(ecdh.X25519()))
 	require.NoError(t, err)
 	config, err := id.MarshalConfig()
 	require.NoError(t, err)
@@ -258,10 +272,14 @@ func TestFromPublicKeyHex(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, original.pk.Bytes(), pub.pk.Bytes())
-	assert.Equal(t, uint16(0x0020), pub.kem.ID())
+	assert.Equal(t, KEMMLKEM768X25519, pub.kem.ID())
 	assert.Equal(t, uint16(0x0001), pub.kdf.ID())
 	assert.Equal(t, uint16(0x0002), pub.aead.ID())
 	assert.Nil(t, pub.sk) // public key only
+
+	legacy, err := FromPublicKeyHex(original.legacy.MarshalPublicKeyHex())
+	require.NoError(t, err)
+	assert.Equal(t, KEMX25519, legacy.kem.ID())
 }
 
 func TestFromPublicKeyBytes(t *testing.T) {
@@ -298,7 +316,73 @@ func TestIdentityStoreStruct(t *testing.T) {
 	// Verify all fields are populated
 	assert.NotEmpty(t, store.PublicKey)
 	assert.NotEmpty(t, store.SecretKey)
-	assert.Equal(t, uint16(0x0020), store.KEM)
+	assert.Equal(t, KEMMLKEM768X25519, store.KEM)
 	assert.Equal(t, uint16(0x0001), store.KDF)
 	assert.Equal(t, uint16(0x0002), store.AEAD)
+	require.NotNil(t, store.Legacy)
+	assert.Equal(t, KEMX25519, store.Legacy.KEM)
+}
+
+// TestUnmarshalPublicConfigSelectsPreferredKEM covers the SPEC 3.2 selection
+// rule over concatenated configs.
+func TestUnmarshalPublicConfigSelectsPreferredKEM(t *testing.T) {
+	dual, err := NewIdentity()
+	require.NoError(t, err)
+	hybridOnly, err := NewIdentityForKEM(hpke.MLKEM768X25519())
+	require.NoError(t, err)
+	x25519Only, err := NewIdentityForKEM(hpke.DHKEM(ecdh.X25519()))
+	require.NoError(t, err)
+	dualCfg, _ := dual.MarshalConfig()
+	hybridCfg, _ := hybridOnly.MarshalConfig()
+	x25519Cfg, _ := x25519Only.MarshalConfig()
+	unknown := append([]byte{0x00, 0x00, 0x10}, make([]byte, 65+2+4)...) // P-256: not supported
+
+	cases := map[string]struct {
+		data []byte
+		kem  uint16
+		pk   []byte
+		code protocol.Code
+	}{
+		"x25519 first, hybrid second: hybrid wins": {dualCfg, KEMMLKEM768X25519, dual.MarshalPublicKey(), ""},
+		"hybrid only":                     {hybridCfg, KEMMLKEM768X25519, hybridOnly.MarshalPublicKey(), ""},
+		"x25519 only":                     {x25519Cfg, KEMX25519, x25519Only.MarshalPublicKey(), ""},
+		"x25519 then unknown KEM: x25519": {append(append([]byte{}, x25519Cfg...), unknown...), KEMX25519, x25519Only.MarshalPublicKey(), ""},
+		"unknown KEM first":               {append(append([]byte{}, unknown...), x25519Cfg...), 0, nil, protocol.UnsupportedSuite},
+		"hybrid then truncated config":    {append(append([]byte{}, hybridCfg...), x25519Cfg[:10]...), 0, nil, protocol.InvalidKeyConfig},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			id, err := UnmarshalPublicConfig(tc.data)
+			if tc.code != "" {
+				assert.Equal(t, tc.code, protocol.CodeOf(err))
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.kem, id.kem.ID())
+			assert.Equal(t, tc.pk, id.MarshalPublicKey())
+		})
+	}
+}
+
+// TestDualIdentityServesBothKEMs: a dual server identity decrypts requests
+// sealed to either advertised key, selecting the key by enc length (SPEC 5.2).
+func TestDualIdentityServesBothKEMs(t *testing.T) {
+	server, err := NewIdentity()
+	require.NoError(t, err)
+	for _, pub := range []*Identity{server, server.legacy} {
+		client, err := FromPublicKeyBytes(pub.MarshalPublicKey())
+		require.NoError(t, err)
+		req := httptest.NewRequest("POST", "/", strings.NewReader("hello"))
+		_, err = client.EncryptRequestWithContext(req)
+		require.NoError(t, err)
+		_, nenc, _ := kemSizes(pub.kem.ID())
+		assert.Len(t, req.Header.Get(protocol.EncapsulatedKeyHeader), 2*nenc)
+
+		respCtx, err := server.DecryptRequestWithContext(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		assert.Equal(t, "hello", string(body))
+		assert.Len(t, respCtx.RequestEnc, nenc)
+	}
 }

@@ -4,7 +4,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     derive::{decrypt_framed_response, derive_response_keys, ResponseDecryptor},
-    protocol::{EXPORT_LENGTH, REQUEST_ENC_LENGTH, RESPONSE_NONCE_LENGTH},
+    protocol::{is_request_enc_length, EXPORT_LENGTH, RESPONSE_NONCE_LENGTH},
     Code, Error, Result,
 };
 
@@ -52,11 +52,11 @@ impl SessionRecoveryToken {
                 ),
             ));
         }
-        if request_enc.len() != REQUEST_ENC_LENGTH {
+        if !is_request_enc_length(request_enc.len()) {
             return Err(Error::Coded(
                 Code::InvalidToken,
                 format!(
-                    "request enc must be {REQUEST_ENC_LENGTH} bytes, got {}",
+                    "request enc must be the Nenc of a supported KEM, got {}",
                     request_enc.len()
                 ),
             ));
@@ -156,9 +156,9 @@ impl<'de> Deserialize<'de> for SessionRecoveryToken {
                 exported_secret.len()
             )));
         }
-        if request_enc.len() != REQUEST_ENC_LENGTH {
+        if !is_request_enc_length(request_enc.len()) {
             return Err(serde::de::Error::custom(format!(
-                "request enc must be {REQUEST_ENC_LENGTH} bytes, got {}",
+                "request enc must be the Nenc of a supported KEM, got {}",
                 request_enc.len()
             )));
         }

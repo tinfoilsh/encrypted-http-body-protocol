@@ -170,6 +170,99 @@ final class IdentityTests: XCTestCase {
         XCTAssertThrowsError(try Identity(config: config))
     }
 
+    // MARK: - MLKEM768-X25519 (SPEC 3.2)
+
+    private func keyConfig(kem: UInt16, key: Data, kdf: UInt16 = 0x0001) -> Data {
+        var c = Data([0, UInt8(kem >> 8), UInt8(kem & 0xff)])
+        c.append(key)
+        c.append(contentsOf: [0x00, 0x04, UInt8(kdf >> 8), UInt8(kdf & 0xff), 0x00, 0x02])
+        return c
+    }
+
+    private let x25519Key = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
+    // Any 1216 bytes with every 12-bit coefficient below q; not a real key, parse-only.
+    private let structurallyValidHybridKey = Data(repeating: 0x07, count: 1216)
+
+    func testConfigPrefersHybridRegardlessOfOrder() throws {
+        let x = keyConfig(kem: 0x0020, key: x25519Key)
+        let h = keyConfig(kem: 0x647a, key: structurallyValidHybridKey)
+        for config in [x + h, h + x] {
+            let chosen = try Identity.select(try Identity.parseConfigs(config), hybridAvailable: true)
+            XCTAssertEqual(chosen.kem, 0x647a)
+            let fallback = try Identity.select(try Identity.parseConfigs(config), hybridAvailable: false)
+            XCTAssertEqual(fallback.kem, 0x0020)
+            XCTAssertEqual(fallback.key, x25519Key)
+        }
+    }
+
+    func testConfigHybridOnlyWithoutHybridSupportIsUnsupportedSuite() throws {
+        let parsed = try Identity.parseConfigs(keyConfig(kem: 0x647a, key: structurallyValidHybridKey))
+        XCTAssertThrowsError(try Identity.select(parsed, hybridAvailable: false)) { error in
+            XCTAssertEqual((error as? EHBPError)?.code, .unsupportedSuite)
+        }
+    }
+
+    func testConfigStopsAtUnknownKEMAfterSupportedConfig() throws {
+        let unknown = Data([0, 0x00, 0x10]) + Data(repeating: 0x04, count: 65) + Data([0x00, 0x04, 0x00, 0x01, 0x00, 0x02])
+        let parsed = try Identity.parseConfigs(keyConfig(kem: 0x0020, key: x25519Key) + unknown)
+        XCTAssertEqual(parsed.map(\.kem), [0x0020])
+    }
+
+    func testConfigRejectsBrokenSecondConfig() {
+        let config = keyConfig(kem: 0x0020, key: x25519Key)
+            + keyConfig(kem: 0x647a, key: structurallyValidHybridKey, kdf: 0x0003)
+        XCTAssertThrowsError(try Identity(config: config)) { error in
+            XCTAssertEqual((error as? EHBPError)?.code, .unsupportedSuite)
+        }
+    }
+
+    func testConfigHybridTruncatedOrInvalidKeyIsInvalidKeyConfig() {
+        let truncated = Data([0, 0x64, 0x7a]) + structurallyValidHybridKey.prefix(1000)
+        XCTAssertThrowsError(try Identity(config: truncated)) { error in
+            XCTAssertEqual((error as? EHBPError)?.code, .invalidKeyConfig)
+        }
+        let outOfRange = keyConfig(kem: 0x647a, key: Data(repeating: 0xff, count: 1216))
+        XCTAssertThrowsError(try Identity(config: outOfRange)) { error in
+            XCTAssertEqual((error as? EHBPError)?.code, .invalidKeyConfig)
+        }
+    }
+
+    func testHybridRoundTripWithServer() throws {
+        guard #available(macOS 26, iOS 26, tvOS 26, watchOS 26, *) else {
+            throw XCTSkip("MLKEM768-X25519 needs OS 26")
+        }
+        let serverKey = try XWingMLKEM768X25519.PrivateKey()
+        let config = keyConfig(kem: 0x0020, key: x25519Key)
+            + keyConfig(kem: 0x647a, key: serverKey.publicKey.rawRepresentation)
+        let identity = try Identity(config: config)
+        let (encryptedBody, context) = try identity.encryptRequest(body: Data("Hello, PQ!".utf8))
+        XCTAssertEqual(context.requestEnc.count, EHBPConstants.requestEncLengthMLKEM768X25519)
+
+        var recipient = try HPKE.Recipient(
+            privateKey: serverKey,
+            ciphersuite: HPKE.Ciphersuite(kem: .XWingMLKEM768X25519, kdf: .HKDF_SHA256, aead: .AES_GCM_256),
+            info: Data(EHBPConstants.hpkeRequestInfo.utf8),
+            encapsulatedKey: context.requestEnc
+        )
+        XCTAssertEqual(try recipient.open(encryptedBody.suffix(from: 4)), Data("Hello, PQ!".utf8))
+
+        // Response derivation and the recovery token carry the 1120-byte enc.
+        let nonce = Data(repeating: 0xAB, count: 32)
+        _ = try identity.deriveResponseKeys(context: context, responseNonce: nonce)
+        let token = try extractSessionRecoveryToken(context: context)
+        let decoded = try SessionRecoveryToken(json: try JSONEncoder().encode(token))
+        XCTAssertEqual(decoded.requestEnc, context.requestEnc)
+    }
+
+    func testDeriveResponseKeysRejectsNonKEMEncLength() {
+        XCTAssertThrowsError(try deriveResponseKeys(
+            exportedSecret: Data(repeating: 1, count: 32),
+            requestEnc: Data(repeating: 2, count: 64),
+            responseNonce: Data(repeating: 3, count: 32))) { error in
+            XCTAssertEqual((error as? EHBPError)?.code, .invalidInput)
+        }
+    }
+
     // MARK: - Request Encryption Tests
 
     func testEncryptRequestCanBeDecryptedByServer() throws {

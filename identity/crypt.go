@@ -408,9 +408,11 @@ func (i *Identity) DecryptRequestWithContext(req *http.Request) (*ResponseContex
 	}
 
 	// Wrong length is a syntactic error (400); only a well-formed key that
-	// fails to decapsulate is treated as a key-configuration mismatch.
-	if len(encapKey) != RequestEncLength {
-		return nil, NewClientError(protocol.Errorf(protocol.InvalidEncapsulatedKey, "encapsulated key must be %d bytes, got %d", RequestEncLength, len(encapKey)))
+	// fails to decapsulate is treated as a key-configuration mismatch. The
+	// length also selects the key when several KEMs are advertised (SPEC 5.2).
+	id := i.forRequestEnc(len(encapKey))
+	if id == nil {
+		return nil, NewClientError(protocol.Errorf(protocol.InvalidEncapsulatedKey, "encapsulated key must be the Nenc of an advertised KEM, got %d", len(encapKey)))
 	}
 	if req.Body == nil || req.Body == http.NoBody {
 		return nil, NewClientError(protocol.Errorf(protocol.FramingTruncated, "encrypted request has no frame"))
@@ -418,7 +420,7 @@ func (i *Identity) DecryptRequestWithContext(req *http.Request) (*ResponseContex
 
 	// Create recipient and setup decryption
 	// The info parameter must match the sender's info for domain separation
-	recipient, err := hpke.NewRecipient(encapKey, i.sk, i.kdf, i.aead, []byte(HPKERequestInfo))
+	recipient, err := hpke.NewRecipient(encapKey, id.sk, id.kdf, id.aead, []byte(HPKERequestInfo))
 	if err != nil {
 		// A failed decapsulation is indistinguishable from a stale client key
 		// and recovers the same way: 422, refresh the key configuration (SPEC 5.4.2).
