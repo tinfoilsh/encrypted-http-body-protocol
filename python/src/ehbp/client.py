@@ -15,7 +15,7 @@ import threading
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import IO, Any, Optional, Union
+from typing import IO, Any
 
 import httpx
 from httpx._client import UseClientDefault
@@ -54,11 +54,11 @@ _RESERVED_REQUEST_HEADERS = frozenset(
 
 # bytes-like and str are buffered; an iterable of bytes or a binary file is
 # stream-encrypted frame by frame without ever being held in memory.
-Body = Union[bytes, bytearray, str, Iterable[bytes], IO[bytes], None]
-HeadersInput = Optional[Mapping[str, str]]
+Body = bytes | bytearray | str | Iterable[bytes] | IO[bytes] | None
+HeadersInput = Mapping[str, str] | None
 # Per-request timeout: anything httpx accepts, or USE_CLIENT_DEFAULT to keep
 # the http_client's.
-TimeoutInput = Union[TimeoutTypes, UseClientDefault]
+TimeoutInput = TimeoutTypes | UseClientDefault
 
 
 @dataclass
@@ -90,10 +90,10 @@ class StreamingResponse:
 class Client:
     def __init__(
         self,
-        base_url: Union[str, httpx.URL],
+        base_url: str | httpx.URL,
         identity: ServerIdentity,
         *,
-        http_client: Optional[httpx.Client] = None,
+        http_client: httpx.Client | None = None,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> None:
         self._base_url = _normalize_base_url(base_url)
@@ -101,7 +101,7 @@ class Client:
         self._http = http_client or _default_http_client()
         self._max_response_bytes = max_response_bytes
         self._token_lock = threading.Lock()
-        self._last_token: Optional[SessionRecoveryToken] = None
+        self._last_token: SessionRecoveryToken | None = None
         self._request_generation = 0
 
     @classmethod
@@ -109,7 +109,7 @@ class Client:
         cls,
         base_url: str,
         *,
-        http_client: Optional[httpx.Client] = None,
+        http_client: httpx.Client | None = None,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> Client:
         """Fetch the server key configuration and build a client."""
@@ -137,7 +137,7 @@ class Client:
         base_url: str,
         hpke_config: bytes,
         *,
-        http_client: Optional[httpx.Client] = None,
+        http_client: httpx.Client | None = None,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> Client:
         identity = ServerIdentity.unmarshal_public_config(hpke_config)
@@ -154,7 +154,7 @@ class Client:
         base_url: str,
         public_key_hex: str,
         *,
-        http_client: Optional[httpx.Client] = None,
+        http_client: httpx.Client | None = None,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     ) -> Client:
         identity = ServerIdentity.from_public_key_hex(public_key_hex)
@@ -169,11 +169,11 @@ class Client:
     def server_identity(self) -> ServerIdentity:
         return self._identity
 
-    def get_session_recovery_token(self) -> Optional[SessionRecoveryToken]:
+    def get_session_recovery_token(self) -> SessionRecoveryToken | None:
         with self._token_lock:
             return self._last_token
 
-    def take_session_recovery_token(self) -> Optional[SessionRecoveryToken]:
+    def take_session_recovery_token(self) -> SessionRecoveryToken | None:
         with self._token_lock:
             token = self._last_token
             self._last_token = None
@@ -390,7 +390,7 @@ class Client:
 
     def _prepare_body(
         self, headers: HeadersInput, body: Body, json_body: Any
-    ) -> tuple[httpx.Headers, Union[bytes, Iterable[bytes]]]:
+    ) -> tuple[httpx.Headers, bytes | Iterable[bytes]]:
         request_headers = self._prepare_headers(headers)
         if json_body is not None:
             if body is not None:
@@ -399,7 +399,7 @@ class Client:
             return request_headers, json.dumps(json_body).encode("utf-8")
         return request_headers, _as_body_source(body)
 
-    def _encrypt(self, source: Union[bytes, Iterable[bytes]]) -> Optional[EncryptedRequestStream]:
+    def _encrypt(self, source: bytes | Iterable[bytes]) -> EncryptedRequestStream | None:
         """Frame-by-frame encryption for bytes and iterables alike; None when bodyless."""
         chunks = (source,) if isinstance(source, bytes) else source
         return self._identity.encrypt_request_stream(chunks)
@@ -455,7 +455,7 @@ def _default_http_client() -> httpx.Client:
     return httpx.Client(follow_redirects=False, timeout=DEFAULT_TIMEOUT)
 
 
-def _as_body_source(body: Body) -> Union[bytes, Iterable[bytes]]:
+def _as_body_source(body: Body) -> bytes | Iterable[bytes]:
     if body is None:
         return b""
     if isinstance(body, str):
@@ -470,7 +470,7 @@ def _as_body_source(body: Body) -> Union[bytes, Iterable[bytes]]:
     raise InvalidInputError("body must be bytes, str, an iterable of bytes, a binary file, or None")
 
 
-def _normalize_base_url(raw: Union[str, httpx.URL]) -> httpx.URL:
+def _normalize_base_url(raw: str | httpx.URL) -> httpx.URL:
     url = httpx.URL(raw)
     if not url.host:
         raise InvalidInputError("base URL must include an HTTP origin")
@@ -484,7 +484,7 @@ def _normalize_base_url(raw: Union[str, httpx.URL]) -> httpx.URL:
     return httpx.URL(scheme=url.scheme, host=url.host, port=url.port, path=path)
 
 
-def _origin(url: httpx.URL) -> tuple[str, Optional[str], int]:
+def _origin(url: httpx.URL) -> tuple[str, str | None, int]:
     port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
     return (url.scheme, url.host, port)
 

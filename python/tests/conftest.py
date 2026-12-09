@@ -8,7 +8,6 @@ response encryption) so the client can be exercised end-to-end over
 import json
 import os
 import struct
-from typing import Optional
 
 import httpx
 import pytest
@@ -45,7 +44,7 @@ def _new_suite() -> CipherSuite:
 
 class MockServer:
     def __init__(
-        self, *, mode: str = "ok", chunk_size: Optional[int] = None, status_code: int = 200
+        self, *, mode: str = "ok", chunk_size: int | None = None, status_code: int = 200
     ) -> None:
         self.suite = _new_suite()
         self.keypair = self.suite.kem.derive_key_pair(b"ehbp-python-test-server-ikm-0001")
@@ -53,7 +52,7 @@ class MockServer:
         self.mode = mode
         self.chunk_size = chunk_size
         self.status_code = status_code
-        self.last_request: Optional[httpx.Request] = None
+        self.last_request: httpx.Request | None = None
 
     def config_bytes(self) -> bytes:
         config = bytearray([KEY_ID])
@@ -163,7 +162,7 @@ class MockServer:
 @pytest.fixture
 def make_server():
     def _factory(
-        *, mode: str = "ok", chunk_size: Optional[int] = None, status_code: int = 200
+        *, mode: str = "ok", chunk_size: int | None = None, status_code: int = 200
     ) -> MockServer:
         return MockServer(mode=mode, chunk_size=chunk_size, status_code=status_code)
 

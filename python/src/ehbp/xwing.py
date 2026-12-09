@@ -8,7 +8,6 @@ pyhpke ships no post-quantum KEM, so this plugs the hybrid into its
 from __future__ import annotations
 
 import hashlib
-from typing import Optional
 
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey, MLKEM768PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
@@ -93,8 +92,8 @@ class XWing(KEMInterface):
     def encap(
         self,
         pkr: KEMKeyInterface,
-        sks: Optional[KEMKeyInterface] = None,
-        eks: Optional[KEMKeyPair] = None,
+        sks: KEMKeyInterface | None = None,
+        eks: KEMKeyPair | None = None,
     ) -> tuple[bytes, bytes]:
         # X-Wing defines no AuthEncap and this path takes its own randomness.
         if sks is not None or eks is not None:
@@ -107,7 +106,7 @@ class XWing(KEMInterface):
         return ss, ct_pq + ct_t
 
     def decap(
-        self, enc: bytes, skr: KEMKeyInterface, pks: Optional[KEMKeyInterface] = None
+        self, enc: bytes, skr: KEMKeyInterface, pks: KEMKeyInterface | None = None
     ) -> bytes:
         if pks is not None:
             raise ValueError("X-Wing supports no authenticated mode")
