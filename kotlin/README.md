@@ -97,8 +97,17 @@ on the configured origin, and reads only the first key configuration.
 - `Ehbp-Encapsulated-Key`, `Ehbp-Response-Nonce` and `Host` are reserved
   (SPEC 5.1): a caller-set value is `INVALID_INPUT`. Caller-set
   `Content-Length` / `Transfer-Encoding` are dropped; the library frames the body.
-- Response plaintext is released frame by frame as each frame authenticates;
-  after a failure the body stream rethrows the same error forever.
+- For an encrypted response, `roundTrip` (and `decryptResponseWithToken`)
+  returns only after the first frame of the body has authenticated, so a
+  response that carries no authenticated frame never reaches the caller. If
+  that frame fails (`AEAD_DECRYPT_FAILED`, `CHUNK_TOO_LARGE`,
+  `FRAMING_TRUNCATED`), or a response with a status below 400 ends before any
+  frame (`FRAMING_TRUNCATED`), the call throws and the response is closed. The
+  status and headers are still not authenticated; see
+  [SPEC.md, Section 7.5](../SPEC.md#75-limitations).
+- Later response plaintext is released frame by frame as each frame
+  authenticates; a failure in a later frame is thrown by the body stream, which
+  then rethrows the same error forever.
 - `getSessionRecoveryToken()` is readable as soon as the request body is
   encrypted and before it is sent, so it can be persisted ahead of a crash
   (SPEC 6). It is cleared once the exchange is consumed (SPEC 6.3): the

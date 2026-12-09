@@ -79,8 +79,20 @@ fun extractSessionRecoveryToken(ctx: RequestContext): SessionRecoveryToken {
 /**
  * DecryptResponseWithToken returns a view of the response whose body is an
  * incremental authenticated plaintext stream derived from the token alone (no
- * live HPKE context). Plaintext frames become readable before the encrypted
- * body reaches EOF. Closing the replacement body closes the original body.
+ * live HPKE context).
+ *
+ * It returns only once the first frame of the body has authenticated (SPEC
+ * 5.3); a frame sealing an empty plaintext counts. Until then the caller sees
+ * neither the status, the headers nor the body, so a response that carries no
+ * authenticated frame is never returned (the status and headers themselves
+ * stay unauthenticated; SPEC 7.5). A first frame that fails to open
+ * (AEAD_DECRYPT_FAILED, CHUNK_TOO_LARGE, FRAMING_TRUNCATED), or a status below
+ * 400 whose body ends before any frame (FRAMING_TRUNCATED), throws here and
+ * closes the original body. An error status may still carry an empty body.
+ *
+ * Later plaintext frames become readable before the encrypted body reaches
+ * EOF, and a failure in a later frame is thrown by the body stream. Closing the
+ * replacement body closes the original body.
  */
 fun decryptResponseWithToken(resp: Response, token: SessionRecoveryToken): Response {
     val nonces = resp.headers(ResponseNonceHeader)
@@ -100,9 +112,23 @@ fun decryptResponseWithToken(resp: Response, token: SessionRecoveryToken): Respo
         throw ProtocolError(Code.FramingTruncated, "status ${resp.code} cannot carry an authenticated frame")
     }
     val body = resp.body ?: throw ProtocolError(Code.InvalidInput, "response has no body")
+    val frames = ResponseFrameReader(body.byteStream(), aead)
+    // Hold the response back until a frame authenticates (SPEC 5.3): before
+    // that, an on-path attacker could have forged the status and headers, and
+    // a caller acting on them without reading the body would never learn.
+    val first = try {
+        frames.next().also {
+            if (it == null && resp.code < 400) {
+                throw ProtocolError(Code.FramingTruncated, "response ended before any frame authenticated")
+            }
+        }
+    } catch (e: Throwable) {
+        body.close()
+        throw e
+    }
     // Any Content-Length header describes the encrypted body, not the decrypted stream.
     return resp.newBuilder()
         .removeHeader("Content-Length")
-        .body(body.withStream(DerivedStreamingDecryptReader(body.byteStream(), aead, requireFrame = resp.code < 400)))
+        .body(body.withStream(DerivedStreamingDecryptReader(frames, first)))
         .build()
 }

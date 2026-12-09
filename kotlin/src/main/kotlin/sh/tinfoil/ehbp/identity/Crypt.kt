@@ -199,64 +199,41 @@ internal fun Identity.encryptRequestWithContext(req: Request, length: Long): Pai
 }
 
 /**
- * DerivedStreamingDecryptReader decrypts response chunks using derived keys. It
- * emits each plaintext chunk as soon as the complete encrypted frame has been
- * authenticated and rejects truncated framing at end-of-stream. A protocol
- * failure is terminal: every later read rethrows it.
+ * ResponseFrameReader parses LEN || CIPHERTEXT frames from an encrypted
+ * response body and opens them in sequence order. It is shared by the
+ * first-frame check in [decryptResponseWithToken] and the
+ * [DerivedStreamingDecryptReader] that delivers the rest of the body, so the
+ * sequence number carries over from one to the other.
  */
-class DerivedStreamingDecryptReader @JvmOverloads constructor(
-    private val reader: InputStream,
-    private val aead: ResponseAEAD,
-    private val requireFrame: Boolean = false,
-) : InputStream() {
-    private var authenticated = false
-    private var buffer = ByteArray(0)
-    private var bufPos = 0
-    private var eof = false
-    private var terminalErr: IOException? = null
+internal class ResponseFrameReader(private val reader: InputStream, private val aead: ResponseAEAD) {
+    /** Whether at least one frame has authenticated. */
+    var authenticated = false
+        private set
 
-    override fun read(): Int {
-        val b = ByteArray(1)
-        return if (read(b, 0, 1) < 0) -1 else b[0].toInt() and 0xff
-    }
-
-    override fun read(p: ByteArray, off: Int, len: Int): Int {
-        terminalErr?.let { throw it }
-        if (len == 0) return 0
-        if (eof) return -1
-        if (bufPos < buffer.size) return drain(p, off, len)
-
+    /**
+     * Returns the plaintext of the next authenticated frame, which may be
+     * empty, or null at a clean end of the body. Throws ProtocolError on a
+     * framing, size, AEAD or read failure.
+     */
+    fun next(): ByteArray? {
         while (true) {
             val chunkLenBytes = readFull(4, "failed to read chunk length")
-            if (chunkLenBytes.isEmpty()) {
-                if (requireFrame && !authenticated) {
-                    throw fail(ProtocolError(Code.FramingTruncated, "response ended before any frame authenticated"))
-                }
-                eof = true
-                return -1
-            }
+            if (chunkLenBytes.isEmpty()) return null
             if (chunkLenBytes.size < 4) {
-                throw fail(ProtocolError(Code.FramingTruncated, "failed to read chunk length: unexpected EOF"))
+                throw ProtocolError(Code.FramingTruncated, "failed to read chunk length: unexpected EOF")
             }
             val chunkLen = ByteBuffer.wrap(chunkLenBytes).int.toLong() and 0xffffffffL
             if (chunkLen == 0L) continue // SPEC 4.3: empty frames carry nothing
             if (chunkLen > maxChunkBytes) {
-                throw fail(ProtocolError(Code.ChunkTooLarge, "encrypted response chunk exceeds maximum allowed size"))
+                throw ProtocolError(Code.ChunkTooLarge, "encrypted response chunk exceeds maximum allowed size")
             }
             val encryptedChunk = readFull(chunkLen.toInt(), "failed to read encrypted chunk")
             if (encryptedChunk.size < chunkLen) {
-                throw fail(ProtocolError(Code.FramingTruncated, "failed to read encrypted chunk: unexpected EOF"))
+                throw ProtocolError(Code.FramingTruncated, "failed to read encrypted chunk: unexpected EOF")
             }
-            val decryptedChunk = try {
-                aead.open(encryptedChunk, null)
-            } catch (e: ProtocolError) {
-                throw fail(e)
-            }
+            val plaintext = aead.open(encryptedChunk, null)
             authenticated = true
-            if (decryptedChunk.isEmpty()) continue // an InputStream read must not return 0
-            buffer = decryptedChunk
-            bufPos = 0
-            return drain(p, off, len)
+            return plaintext
         }
     }
 
@@ -270,8 +247,73 @@ class DerivedStreamingDecryptReader @JvmOverloads constructor(
                 Buffer().readFrom(reader, n.toLong()).readByteArray()
             }
         } catch (e: IOException) {
-            throw fail(ProtocolError(Code.FramingTruncated, "$what: ${e.message}", e))
+            throw ProtocolError(Code.FramingTruncated, "$what: ${e.message}", e)
         }
+
+    fun close() = reader.close()
+}
+
+/**
+ * DerivedStreamingDecryptReader decrypts response chunks using derived keys. It
+ * emits each plaintext chunk as soon as the complete encrypted frame has been
+ * authenticated and rejects truncated framing at end-of-stream. A protocol
+ * failure is terminal: every later read rethrows it.
+ *
+ * Built directly from a stream, it checks frames only as it is read, so with
+ * [requireFrame] a body without an authenticated frame fails on the read that
+ * reaches its end. [decryptResponseWithToken] instead authenticates the first
+ * frame before returning the response (SPEC 5.3) and hands that frame's
+ * plaintext to this reader.
+ */
+class DerivedStreamingDecryptReader private constructor(
+    private val frames: ResponseFrameReader,
+    private val requireFrame: Boolean,
+    first: ByteArray?,
+    private var eof: Boolean,
+) : InputStream() {
+    @JvmOverloads constructor(reader: InputStream, aead: ResponseAEAD, requireFrame: Boolean = false) :
+        this(ResponseFrameReader(reader, aead), requireFrame, null, false)
+
+    /**
+     * Continues [frames] after its first frame has authenticated: [first] is
+     * that frame's plaintext, or null when the body ended before any frame.
+     */
+    internal constructor(frames: ResponseFrameReader, first: ByteArray?) : this(frames, false, first, first == null)
+
+    private var buffer = first ?: ByteArray(0)
+    private var bufPos = 0
+    private var terminalErr: IOException? = null
+
+    override fun read(): Int {
+        val b = ByteArray(1)
+        return if (read(b, 0, 1) < 0) -1 else b[0].toInt() and 0xff
+    }
+
+    override fun read(p: ByteArray, off: Int, len: Int): Int {
+        terminalErr?.let { throw it }
+        if (len == 0) return 0
+        if (bufPos < buffer.size) return drain(p, off, len)
+        if (eof) return -1
+
+        while (true) {
+            val decryptedChunk = try {
+                frames.next()
+            } catch (e: ProtocolError) {
+                throw fail(e)
+            }
+            if (decryptedChunk == null) {
+                if (requireFrame && !frames.authenticated) {
+                    throw fail(ProtocolError(Code.FramingTruncated, "response ended before any frame authenticated"))
+                }
+                eof = true
+                return -1
+            }
+            if (decryptedChunk.isEmpty()) continue // an InputStream read must not return 0
+            buffer = decryptedChunk
+            bufPos = 0
+            return drain(p, off, len)
+        }
+    }
 
     private fun drain(p: ByteArray, off: Int, len: Int): Int {
         val n = minOf(len, buffer.size - bufPos)
@@ -285,7 +327,7 @@ class DerivedStreamingDecryptReader @JvmOverloads constructor(
         return err
     }
 
-    override fun close() = reader.close()
+    override fun close() = frames.close()
 }
 
 /** Wraps a plain stream as this body's replacement, keeping its media type; length becomes unknown. */
