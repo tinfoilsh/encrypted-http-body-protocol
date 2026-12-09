@@ -2,16 +2,20 @@ package identity
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -303,12 +307,30 @@ func TestDecryptResponseWithTokenRejectsTruncatedLengthPrefix(t *testing.T) {
 	}
 	resp.Header.Set(protocol.ResponseNonceHeader, hex.EncodeToString(make([]byte, ResponseNonceLength)))
 
-	require.NoError(t, DecryptResponseWithToken(resp, token))
-	_, err := io.ReadAll(resp.Body)
+	err := DecryptResponseWithToken(resp, token)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "chunk length")
+	assert.Equal(t, protocol.FramingTruncated, protocol.CodeOf(err))
+}
+
+// A failure is terminal: once a frame fails, every later read repeats it.
+func TestDerivedStreamingDecryptReaderRepeatsTerminalError(t *testing.T) {
+	keyMaterial := &ResponseKeyMaterial{
+		Key:       make([]byte, AES256KeyLength),
+		NonceBase: make([]byte, AESGCMNonceLength),
+	}
+	aead, err := keyMaterial.NewResponseAEAD()
+	require.NoError(t, err)
+	reader := &DerivedStreamingDecryptReader{
+		reader: bytes.NewReader([]byte{0, 0, 0}),
+		aead:   aead,
+	}
+
+	_, err = io.ReadAll(reader)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "chunk length")
 
-	_, repeatedErr := resp.Body.Read(make([]byte, 1))
+	_, repeatedErr := reader.Read(make([]byte, 1))
 	require.Error(t, repeatedErr)
 	assert.Equal(t, err.Error(), repeatedErr.Error())
 }
@@ -322,9 +344,12 @@ func TestDecryptResponseWithTokenCloseCancelsSource(t *testing.T) {
 		ExportedSecret: make([]byte, ExportLength),
 		RequestEnc:     make([]byte, ExportLength),
 	}
+	// An error status may carry an empty body, so the call returns without
+	// reading a frame.
 	resp := &http.Response{
-		Header: make(http.Header),
-		Body:   source,
+		StatusCode: http.StatusInternalServerError,
+		Header:     make(http.Header),
+		Body:       source,
 	}
 	resp.Header.Set(protocol.ResponseNonceHeader, hex.EncodeToString(make([]byte, ResponseNonceLength)))
 
@@ -468,7 +493,7 @@ func TestDecryptResponseWithTokenErrors(t *testing.T) {
 		assert.Contains(t, err.Error(), "invalid response nonce length")
 	})
 
-	t.Run("wrong token fails decryption on read", func(t *testing.T) {
+	t.Run("wrong token fails decryption before returning", func(t *testing.T) {
 		serverIdentity, err := NewIdentity()
 		require.NoError(t, err)
 
@@ -497,11 +522,9 @@ func TestDecryptResponseWithTokenErrors(t *testing.T) {
 		}
 
 		err = DecryptResponseWithToken(resp, badToken)
-		require.NoError(t, err)
-
-		_, err = io.ReadAll(resp.Body)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "decrypt")
+		assert.Equal(t, protocol.AEADDecryptFailed, protocol.CodeOf(err))
 	})
 }
 
@@ -641,4 +664,267 @@ func TestSessionRecoveryTokenInterop(t *testing.T) {
 	require.NoError(t, json.Unmarshal(vectorJSON, &original))
 	require.NoError(t, json.Unmarshal(reserializedBytes, &reserialized))
 	assert.Equal(t, original, reserialized)
+}
+
+// =============================================================================
+// First-chunk gate (SPEC 5.3): DecryptResponseWithToken returns only once a
+// chunk has authenticated.
+// =============================================================================
+
+// sealedFrames seals each plaintext as one response frame under a random
+// token and nonce, in sequence order.
+func sealedFrames(t *testing.T, plaintexts ...string) (*SessionRecoveryToken, string, [][]byte) {
+	t.Helper()
+	token := &SessionRecoveryToken{
+		ExportedSecret: randomBytes(t, ExportLength),
+		RequestEnc:     randomBytes(t, 32),
+	}
+	nonce := randomBytes(t, ResponseNonceLength)
+	km, err := DeriveResponseKeys(token.ExportedSecret, token.RequestEnc, nonce)
+	require.NoError(t, err)
+	aead, err := km.NewResponseAEAD()
+	require.NoError(t, err)
+	frames := make([][]byte, len(plaintexts))
+	for i, plaintext := range plaintexts {
+		frames[i] = frameOf(aead.Seal([]byte(plaintext), nil))
+	}
+	return token, hex.EncodeToString(nonce), frames
+}
+
+func randomBytes(t *testing.T, n int) []byte {
+	t.Helper()
+	b := make([]byte, n)
+	_, err := rand.Read(b)
+	require.NoError(t, err)
+	return b
+}
+
+func frameOf(ciphertext []byte) []byte {
+	frame := binary.BigEndian.AppendUint32(nil, uint32(len(ciphertext)))
+	return append(frame, ciphertext...)
+}
+
+func corruptLastByte(frame []byte) []byte {
+	corrupted := bytes.Clone(frame)
+	corrupted[len(corrupted)-1] ^= 1
+	return corrupted
+}
+
+// feedBody is a response body whose bytes arrive when the test sends them,
+// so that a test controls what the decrypter has seen. It never blocks the
+// sender, ends when end is called, and records Close.
+type feedBody struct {
+	parts  chan []byte
+	errs   chan error
+	buf    []byte
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newFeedBody(parts ...[]byte) *feedBody {
+	b := &feedBody{parts: make(chan []byte, 16), errs: make(chan error, 1), closed: make(chan struct{})}
+	for _, part := range parts {
+		b.send(part)
+	}
+	return b
+}
+
+func (b *feedBody) send(part []byte) { b.parts <- part }
+func (b *feedBody) end()             { close(b.parts) }
+func (b *feedBody) fail(err error)   { b.errs <- err }
+
+func (b *feedBody) Read(p []byte) (int, error) {
+	for len(b.buf) == 0 {
+		select {
+		case part, ok := <-b.parts:
+			if !ok {
+				return 0, io.EOF
+			}
+			b.buf = part
+		case err := <-b.errs:
+			return 0, err
+		case <-b.closed:
+			return 0, errors.New("read from a closed body")
+		}
+	}
+	n := copy(p, b.buf)
+	b.buf = b.buf[n:]
+	return n, nil
+}
+
+func (b *feedBody) Close() error {
+	b.once.Do(func() { close(b.closed) })
+	return nil
+}
+
+func (b *feedBody) isClosed() bool {
+	select {
+	case <-b.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+// promptly runs fn and fails the test if it has not returned within a few
+// seconds, so that a call blocked on bytes the test holds back fails instead
+// of hanging.
+func promptly[T any](t *testing.T, what string, fn func() T) T {
+	t.Helper()
+	done := make(chan T, 1)
+	go func() { done <- fn() }()
+	select {
+	case v := <-done:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not return", what)
+		panic("unreachable")
+	}
+}
+
+func sealedResponse(status int, nonce string, body io.ReadCloser) *http.Response {
+	resp := &http.Response{StatusCode: status, Header: make(http.Header), Body: body}
+	resp.Header.Set(protocol.ResponseNonceHeader, nonce)
+	return resp
+}
+
+func TestFirstChunkGateRejectsForgedSuccessWithGarbageFrame(t *testing.T) {
+	token, nonce, _ := sealedFrames(t)
+	body := newFeedBody(frameOf(randomBytes(t, 48)))
+	resp := sealedResponse(http.StatusOK, nonce, body)
+
+	// The connection stays open after the bad frame; the call must not wait
+	// for the end of the body.
+	err := promptly(t, "DecryptResponseWithToken", func() error { return DecryptResponseWithToken(resp, token) })
+	assert.Equal(t, protocol.AEADDecryptFailed, protocol.CodeOf(err))
+	assert.True(t, body.isClosed(), "a failed first chunk must close the source body")
+}
+
+func TestFirstChunkGateRejectsForgedSuccessWithEmptyBody(t *testing.T) {
+	token, nonce, _ := sealedFrames(t)
+	body := newFeedBody()
+	body.end()
+	resp := sealedResponse(http.StatusOK, nonce, body)
+
+	err := DecryptResponseWithToken(resp, token)
+	assert.Equal(t, protocol.FramingTruncated, protocol.CodeOf(err))
+	assert.ErrorContains(t, err, "response ended before any authenticated frame")
+	assert.True(t, body.isClosed())
+}
+
+func TestFirstChunkGateRejectsNoContentWithNonce(t *testing.T) {
+	token, nonce, _ := sealedFrames(t)
+	for _, status := range []int{http.StatusNoContent, http.StatusResetContent} {
+		resp := sealedResponse(status, nonce, http.NoBody)
+		err := DecryptResponseWithToken(resp, token)
+		assert.Equal(t, protocol.FramingTruncated, protocol.CodeOf(err), "status %d", status)
+	}
+}
+
+func TestFirstChunkGateAcceptsSealedErrorWithEmptyBody(t *testing.T) {
+	token, nonce, _ := sealedFrames(t)
+	body := newFeedBody()
+	body.end()
+	resp := sealedResponse(http.StatusForbidden, nonce, body)
+
+	require.NoError(t, DecryptResponseWithToken(resp, token))
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	plain, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Empty(t, plain)
+}
+
+func TestFirstChunkGateRejectsSealedErrorWhoseFrameFails(t *testing.T) {
+	token, nonce, frames := sealedFrames(t, "denied")
+	body := newFeedBody(corruptLastByte(frames[0]))
+	body.end()
+	resp := sealedResponse(http.StatusForbidden, nonce, body)
+
+	err := DecryptResponseWithToken(resp, token)
+	assert.Equal(t, protocol.AEADDecryptFailed, protocol.CodeOf(err))
+	assert.True(t, body.isClosed())
+}
+
+func TestFirstChunkGateReportsOtherFirstChunkFailures(t *testing.T) {
+	token, nonce, frames := sealedFrames(t, "first")
+
+	t.Run("a chunk that is too large", func(t *testing.T) {
+		body := newFeedBody([]byte{0xff, 0xff, 0xff, 0xff})
+		err := promptly(t, "DecryptResponseWithToken", func() error {
+			return DecryptResponseWithToken(sealedResponse(http.StatusOK, nonce, body), token)
+		})
+		assert.Equal(t, protocol.ChunkTooLarge, protocol.CodeOf(err))
+		assert.True(t, body.isClosed())
+	})
+
+	t.Run("a chunk that is cut short", func(t *testing.T) {
+		body := newFeedBody(frames[0][:len(frames[0])-1])
+		body.end()
+		err := DecryptResponseWithToken(sealedResponse(http.StatusOK, nonce, body), token)
+		assert.Equal(t, protocol.FramingTruncated, protocol.CodeOf(err))
+		assert.True(t, body.isClosed())
+	})
+
+	t.Run("a read error while waiting", func(t *testing.T) {
+		readErr := errors.New("connection reset")
+		body := newFeedBody(frames[0][:3])
+		body.fail(readErr)
+		err := promptly(t, "DecryptResponseWithToken", func() error {
+			return DecryptResponseWithToken(sealedResponse(http.StatusOK, nonce, body), token)
+		})
+		assert.ErrorIs(t, err, readErr)
+		assert.True(t, body.isClosed())
+	})
+}
+
+func TestFirstChunkGateReleasesOnEmptyPlaintextChunk(t *testing.T) {
+	token, nonce, frames := sealedFrames(t, "", "data")
+	// Only the first frame has arrived; the second is held back until the
+	// call has returned.
+	body := newFeedBody(frames[0])
+	resp := sealedResponse(http.StatusOK, nonce, body)
+
+	err := promptly(t, "DecryptResponseWithToken", func() error { return DecryptResponseWithToken(resp, token) })
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	body.send(frames[1])
+	body.end()
+	plain, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "data", string(plain))
+}
+
+func TestFirstChunkGateKeepsLaterChunksIncremental(t *testing.T) {
+	token, nonce, frames := sealedFrames(t, "first", "second", "third")
+	body := newFeedBody(frames[0])
+	resp := sealedResponse(http.StatusOK, nonce, body)
+
+	err := promptly(t, "DecryptResponseWithToken", func() error { return DecryptResponseWithToken(resp, token) })
+	require.NoError(t, err)
+
+	type readResult struct {
+		data string
+		err  error
+	}
+	readN := func(n int) readResult {
+		buf := make([]byte, n)
+		_, err := io.ReadFull(resp.Body, buf)
+		return readResult{string(buf), err}
+	}
+
+	got := promptly(t, "reading the first chunk", func() readResult { return readN(len("first")) })
+	require.NoError(t, got.err)
+	assert.Equal(t, "first", got.data)
+
+	body.send(frames[1])
+	got = promptly(t, "reading the second chunk", func() readResult { return readN(len("second")) })
+	require.NoError(t, got.err)
+	assert.Equal(t, "second", got.data)
+
+	// The sequence continues from the first chunk: a corrupt third chunk
+	// fails when it is read, not earlier.
+	body.send(corruptLastByte(frames[2]))
+	got = promptly(t, "reading the third chunk", func() readResult { return readN(1) })
+	assert.Equal(t, protocol.AEADDecryptFailed, protocol.CodeOf(got.err))
 }
