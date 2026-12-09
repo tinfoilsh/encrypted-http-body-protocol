@@ -138,6 +138,16 @@ public final class EHBPClient: @unchecked Sendable {
 
     /// Makes an encrypted streaming request and returns chunks as an AsyncStream
     ///
+    /// For an encrypted response, this returns only after the first chunk of
+    /// the body has authenticated (SPEC 5.3); a chunk sealing an empty
+    /// plaintext counts. Until then neither the status, the headers nor the
+    /// body reach the caller, so a response that carries no authenticated
+    /// chunk is never returned. The status and headers themselves stay
+    /// unauthenticated (SPEC 7.5). An error status may still carry an empty
+    /// body. After the first chunk, the rest of the body is decrypted
+    /// incrementally as the stream is iterated, and a failure in a later chunk
+    /// is thrown by the stream.
+    ///
     /// - Parameters:
     ///   - method: HTTP method
     ///   - path: URL path
@@ -146,7 +156,11 @@ public final class EHBPClient: @unchecked Sendable {
     ///   - body: Request body (will be encrypted)
     /// - Returns: AsyncThrowingStream of decrypted response chunks, or untouched
     ///   4xx or 5xx response chunks when an intermediary returns an unencrypted error
-    /// - Throws: `UNEXPECTED_REDIRECT` when the answer is a redirect, which is never followed
+    /// - Throws: `UNEXPECTED_REDIRECT` when the answer is a redirect, which is
+    ///   never followed. `AEAD_DECRYPT_FAILED`, `CHUNK_TOO_LARGE` or
+    ///   `FRAMING_TRUNCATED` when the first chunk fails to authenticate, or a
+    ///   response with a status below 400 ends before any chunk; a transport
+    ///   error when the body fails before the first chunk.
     public func requestStream(
         method: String,
         path: String,
@@ -159,6 +173,8 @@ public final class EHBPClient: @unchecked Sendable {
     }
 
     /// Streaming-body variant of `requestStream`; see `request(bodySource:)`.
+    /// Like the `body:` variant, it returns only after the first chunk of an
+    /// encrypted response has authenticated.
     public func requestStream(
         method: String,
         path: String,
@@ -268,6 +284,18 @@ public final class EHBPClient: @unchecked Sendable {
             onFailure: { self.clearToken(for: generation) },
             onCancel: { asyncBytes.task.cancel() }
         )
+        // Hold the response back until a chunk authenticates (SPEC 5.3):
+        // before that, an on-path attacker could have forged the status and
+        // headers, and a caller acting on them without reading the stream
+        // would never learn. Any failure here ends the exchange.
+        do {
+            try await decryptor.awaitFirstChunk()
+        } catch {
+            asyncBytes.task.cancel()
+            clearToken(for: generation)
+            throw error
+        }
+
         let lifetime = StreamCancellation {
             asyncBytes.task.cancel()
         }
@@ -609,6 +637,8 @@ where Iterator.Element == UInt8 {
     private let onCancel: @Sendable () -> Void
     private var isReading = false
     private var isFinished = false
+    /// Plaintext of the chunk that the gate authenticated, not yet returned.
+    private var pending: Data?
 
     init(
         iterator: Iterator,
@@ -624,7 +654,31 @@ where Iterator.Element == UInt8 {
         self.onCancel = onCancel
     }
 
+    /// Reads until the first chunk authenticates (SPEC 5.3) and holds its
+    /// plaintext for the first call to ``next()``. A chunk sealing an empty
+    /// plaintext counts. A body that ends cleanly with no chunk finishes the
+    /// stream, which ``ResponseDecryptor/finish()`` refuses when a chunk is
+    /// required. Throws what ``next()`` would have thrown for the same bytes.
+    func awaitFirstChunk() async throws {
+        if let first = try await read(skippingEmptyChunks: false), !first.isEmpty {
+            pending = first
+        }
+    }
+
+    /// Returns the next non-empty authenticated plaintext, or nil at the end.
     func next() async throws -> Data? {
+        if let first = pending {
+            pending = nil
+            return first
+        }
+        return try await read(skippingEmptyChunks: true)
+    }
+
+    /// The one frame parser behind both the gate and the stream: returns the
+    /// plaintext of the next authenticated chunk, or nil once the body ends
+    /// cleanly. Unless `skippingEmptyChunks`, a chunk sealing an empty
+    /// plaintext is returned as empty data instead of being read past.
+    private func read(skippingEmptyChunks: Bool) async throws -> Data? {
         guard !isFinished else { return nil }
         guard !isReading else {
             throw EHBPError(.invalidInput, "concurrent stream iteration is unsupported")
@@ -638,7 +692,8 @@ where Iterator.Element == UInt8 {
                 var iterator = self.iterator
                 var decryptor = self.decryptor
                 while let byte = try await iterator.next() {
-                    if let plaintext = try decryptor.push(byte) {
+                    if let plaintext = try decryptor.pushFrame(byte),
+                       !(skippingEmptyChunks && plaintext.isEmpty) {
                         self.iterator = iterator
                         self.decryptor = decryptor
                         return plaintext

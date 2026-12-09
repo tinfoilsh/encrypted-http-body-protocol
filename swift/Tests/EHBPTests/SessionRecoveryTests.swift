@@ -545,8 +545,10 @@ final class SessionRecoveryTests: XCTestCase {
                   let requestEnc = Data(hexString: encHex) else {
                 throw EHBPError(.invalidInput, "missing encapsulated key header")
             }
+            // The first chunk authenticates, so requestStream returns; the
+            // corrupt second chunk then fails the stream.
             let (responseNonce, encryptedBody) = try simulateServerResponse(
-                serverPrivateKey, requestEnc, Data("ok".utf8), nil
+                serverPrivateKey, requestEnc, Data("ok".utf8), [1, 1]
             )
             var corrupted = encryptedBody
             corrupted[corrupted.index(before: corrupted.endIndex)] ^= 1
