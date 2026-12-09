@@ -3,7 +3,13 @@
 import pytest
 
 from ehbp import FrameDecryptor, ResponseKeyMaterial, SessionRecoveryToken, compute_nonce
-from ehbp.derive import decrypt_framed_response, derive_response_keys, encrypt_chunk, frame_chunk
+from ehbp.derive import (
+    FrameReader,
+    decrypt_framed_response,
+    derive_response_keys,
+    encrypt_chunk,
+    frame_chunk,
+)
 from ehbp.errors import (
     AEADDecryptFailedError,
     ChunkTooLargeError,
@@ -168,3 +174,27 @@ def test_streaming_decryptor_rejects_sequence_overflow():
 
     with pytest.raises(SequenceOverflowError):
         decryptor.push(framed)
+
+
+def test_frame_reader_returns_one_chunk_at_a_time_including_empty_ones():
+    km = _key_material()
+    framed = (
+        frame_chunk(encrypt_chunk(km, 0, b""))
+        + b"\x00\x00\x00\x00"
+        + frame_chunk(encrypt_chunk(km, 1, b"one"))
+        + frame_chunk(encrypt_chunk(km, 2, b"two"))
+    )
+    # Split mid-frame so the reader has to pull more than once.
+    frames = FrameReader(iter([framed[:7], framed[7:]]), FrameDecryptor(km))
+
+    assert frames.next() == b""
+    assert frames.next() == b"one"
+    assert frames.next() == b"two"
+    assert frames.next() is None
+
+
+def test_frame_reader_requires_a_chunk_when_asked():
+    km = _key_material()
+    with pytest.raises(FramingTruncatedError):
+        FrameReader(iter([b""]), FrameDecryptor(km)).next()
+    assert FrameReader(iter([]), FrameDecryptor(km, require_frame=False)).next() is None

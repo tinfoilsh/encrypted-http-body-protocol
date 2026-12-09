@@ -1,9 +1,10 @@
 """Synchronous EHBP client transport built on httpx.
 
 The client encrypts request bodies to the server's HPKE public key and decrypts
-the bound response body. It passes through nonce-less non-success responses,
-fails closed on nonce-less successes or invalid nonces, and enforces several
-defensive constraints (single configured origin, no credentials in URLs,
+the bound response body; a streamed response is yielded only once the first
+chunk of its body has authenticated. It passes through nonce-less non-success
+responses, fails closed on nonce-less successes or invalid nonces, and enforces
+several defensive constraints (single configured origin, no credentials in URLs,
 reserved protocol headers cannot be overridden, redirects disabled, response
 size capped).
 """
@@ -32,6 +33,7 @@ from ._http import (
     is_success as _is_success,
     response_nonce_for_status as _response_nonce_for_status,
 )
+from .derive import FrameReader
 from .errors import ChunkTooLargeError, InvalidInputError, InvalidKeyConfigError
 from .identity import REQUEST_FRAME_SIZE, EncryptedRequestStream, ServerIdentity
 from .protocol import (
@@ -307,6 +309,16 @@ class Client:
     ) -> Iterator[StreamingResponse]:
         """Send a request and yield its response, decrypted as it is read.
 
+        An encrypted response is yielded only once the first chunk of its body
+        has authenticated (SPEC Section 5.3); a chunk sealing an empty
+        plaintext counts. If that chunk fails to authenticate, the body ends
+        before any chunk on a response with a status below 400, or reading
+        fails first, entering the ``with`` block raises (for example
+        :class:`~ehbp.errors.AEADDecryptFailedError` or
+        :class:`~ehbp.errors.FramingTruncatedError`) and the connection is
+        closed. A failure in a later chunk is raised while iterating the body.
+        The status and headers themselves are not authenticated (SPEC 7.5).
+
         ``timeout`` behaves as in :meth:`request`; its read timeout bounds
         each gap between response chunks, so a long-lived stream that goes
         quiet needs a read timeout longer than its longest silence.
@@ -353,10 +365,23 @@ class Client:
                 else:
                     response_nonce = _response_nonce_for_status(status, response_headers)
                 assert response_nonce is not None
+                decryptor = token.create_response_decryptor(
+                    response_nonce,
+                    max_chunk_length=self._max_response_bytes,
+                    require_frame=_is_success(status),
+                )
+                frames = FrameReader(resp.iter_bytes(), decryptor)
+                # Hold the response back until a chunk authenticates (SPEC
+                # 5.3): until then its status and headers may be forged, and a
+                # caller acting on them without reading the body would never
+                # learn. A failure here closes the connection on the way out.
+                first = frames.next()
+                if first is None:
+                    self._clear_token_if_current(generation)
                 yield StreamingResponse(
                     status,
                     response_headers,
-                    self._decrypt_stream(resp, token, response_nonce, generation, status),
+                    self._decrypt_stream(frames, first, generation),
                 )
         except GeneratorExit:
             raise
@@ -366,21 +391,22 @@ class Client:
 
     def _decrypt_stream(
         self,
-        resp: httpx.Response,
-        token: SessionRecoveryToken,
-        response_nonce: bytes,
+        frames: FrameReader,
+        first: Optional[bytes],
         generation: int,
-        status: int,
     ) -> Iterator[bytes]:
-        decryptor = token.create_response_decryptor(
-            response_nonce,
-            max_chunk_length=self._max_response_bytes,
-            require_frame=_is_success(status),
-        )
+        """The decrypted body: ``first`` is the plaintext of the chunk that
+        already authenticated (``None`` when the body was empty), and the rest
+        is read from ``frames`` one chunk at a time."""
+        if first is None:
+            return
         try:
-            for chunk in resp.iter_bytes():
-                yield from decryptor.push(chunk)
-            decryptor.finish()
+            plaintext: Optional[bytes] = first
+            while plaintext is not None:
+                # A chunk sealing an empty plaintext carries no data.
+                if plaintext:
+                    yield plaintext
+                plaintext = frames.next()
             self._clear_token_if_current(generation)
         except GeneratorExit:
             raise

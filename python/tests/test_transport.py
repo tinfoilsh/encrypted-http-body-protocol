@@ -133,9 +133,10 @@ def test_success_without_an_authenticated_chunk_is_refused(make_server):
     with _sync_client(server) as client:
         with pytest.raises(FramingTruncatedError):
             client.post(URL, content=b"payload")
+        # The streamed response is refused before it is handed over, not when read.
         with pytest.raises(FramingTruncatedError):
-            with client.stream("POST", URL, content=b"payload") as response:
-                b"".join(response.iter_bytes())
+            with client.stream("POST", URL, content=b"payload"):
+                pytest.fail("the response was returned before a chunk authenticated")
 
 
 @pytest.mark.parametrize("status_code", [204, 205])

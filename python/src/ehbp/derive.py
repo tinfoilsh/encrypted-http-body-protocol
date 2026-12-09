@@ -17,7 +17,9 @@ the derivation matches the Go/Rust/JS clients byte-for-byte.
 from __future__ import annotations
 
 import struct
+from collections.abc import AsyncIterable, Iterable
 from dataclasses import dataclass
+from typing import Optional
 
 from cryptography.hazmat.primitives import hashes, hmac
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -140,6 +142,11 @@ class FrameDecryptor:
     trailing chunk. Zero-length frames are skipped without consuming a sequence
     number, matching the framing rules in SPEC Section 4.3.
 
+    :meth:`feed` and :meth:`pop` are the one-frame-at-a-time form of
+    :meth:`push`: :meth:`pop` opens at most one buffered frame and returns its
+    plaintext even when it is empty, so a caller can tell that a chunk has
+    authenticated (see :attr:`authenticated`).
+
     :meth:`finish` also fails a stream in which no chunk authenticated: a
     response that claims success must carry one (SPEC Section 5.3). Pass
     ``require_frame=False`` only for a 4xx or 5xx response, which may be empty.
@@ -158,13 +165,34 @@ class FrameDecryptor:
         self._seq = 0
         self._max_chunk_length = max_chunk_length
 
-    def push(self, data: bytes) -> list[bytes]:
-        self._buffer += data
-        chunks: list[bytes] = []
+    @property
+    def authenticated(self) -> bool:
+        """Whether at least one chunk has authenticated."""
+        return self._seq > 0
 
+    def push(self, data: bytes) -> list[bytes]:
+        self.feed(data)
+        chunks: list[bytes] = []
+        while True:
+            plaintext = self.pop()
+            if plaintext is None:
+                return chunks
+            if plaintext:
+                chunks.append(plaintext)
+
+    def feed(self, data: bytes) -> None:
+        """Buffer encrypted bytes without opening any frame."""
+        self._buffer += data
+
+    def pop(self) -> Optional[bytes]:
+        """Open the next complete buffered frame.
+
+        Returns its plaintext, which is empty for a chunk that sealed no data,
+        or ``None`` when no complete frame is buffered.
+        """
         while True:
             if len(self._buffer) < LENGTH_PREFIX_SIZE:
-                break
+                return None
             chunk_len = struct.unpack_from(">I", self._buffer, 0)[0]
             if chunk_len == 0:
                 del self._buffer[:LENGTH_PREFIX_SIZE]
@@ -172,23 +200,72 @@ class FrameDecryptor:
             if chunk_len > self._max_chunk_length:
                 raise ChunkTooLargeError("response chunk exceeds maximum allowed size")
             if len(self._buffer) < LENGTH_PREFIX_SIZE + chunk_len:
-                break
+                return None
 
             ciphertext = bytes(
                 self._buffer[LENGTH_PREFIX_SIZE : LENGTH_PREFIX_SIZE + chunk_len]
             )
             del self._buffer[: LENGTH_PREFIX_SIZE + chunk_len]
             plaintext = decrypt_chunk(self._km, self._seq, ciphertext)
-            if plaintext:
-                chunks.append(plaintext)
             if self._seq >= MAX_SEQUENCE:
                 raise SequenceOverflowError("response chunk sequence overflow")
             self._seq += 1
-
-        return chunks
+            return plaintext
 
     def finish(self) -> None:
         if self._buffer:
             raise FramingTruncatedError("truncated encrypted response chunk")
         if self._require_frame and self._seq == 0:
             raise FramingTruncatedError("response ended before any authenticated chunk")
+
+
+class FrameReader:
+    """Reads authenticated chunks, one at a time, from an encrypted body.
+
+    Shared by the first-chunk gate (SPEC Section 5.3), which reads until one
+    chunk authenticates before a response is handed to the caller, and by the
+    stream that delivers the rest of the body, so sequence numbers continue
+    across the two.
+    """
+
+    def __init__(self, source: Iterable[bytes], decryptor: FrameDecryptor) -> None:
+        self._source = iter(source)
+        self._decryptor = decryptor
+
+    def next(self) -> Optional[bytes]:
+        """Return the plaintext of the next authenticated chunk, possibly empty.
+
+        Returns ``None`` at a clean end of the body. Raises on a framing, size,
+        authentication or read failure, and at the end of a body that needed
+        a chunk and carried none.
+        """
+        while True:
+            plaintext = self._decryptor.pop()
+            if plaintext is not None:
+                return plaintext
+            data = next(self._source, None)
+            if data is None:
+                self._decryptor.finish()
+                return None
+            self._decryptor.feed(data)
+
+
+class AsyncFrameReader:
+    """The asynchronous form of :class:`FrameReader`."""
+
+    def __init__(self, source: AsyncIterable[bytes], decryptor: FrameDecryptor) -> None:
+        self._source = source.__aiter__()
+        self._decryptor = decryptor
+
+    async def next(self) -> Optional[bytes]:
+        """As :meth:`FrameReader.next`."""
+        while True:
+            plaintext = self._decryptor.pop()
+            if plaintext is not None:
+                return plaintext
+            try:
+                data = await self._source.__anext__()
+            except StopAsyncIteration:
+                self._decryptor.finish()
+                return None
+            self._decryptor.feed(data)
